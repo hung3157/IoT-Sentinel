@@ -5,12 +5,13 @@
 #include <cstring>
 #include <limits>
 
-#include "alert_controller.h"
-#include "device_manager.h"
-#include "distance_estimator.h"
-#include "risk_engine.h"
-#include "rssi_filter.h"
-#include "wifi_frame_parser.h"
+#include "alert/alert_controller.h"
+#include "tracking/device_manager.h"
+#include "tracking/device_navigator.h"
+#include "tracking/distance_estimator.h"
+#include "alert/risk_engine.h"
+#include "tracking/rssi_filter.h"
+#include "wifi/wifi_frame_parser.h"
 
 namespace {
 
@@ -234,6 +235,141 @@ void testAlertActivationAndQuietPeriod() {
     TEST_ASSERT_TRUE(alert.update(true, 21000));
 }
 
+void testDeviceNavigationFiltersAndMarking() {
+    DeviceManager devices(100000);
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(1, -60, 1000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(2, -60, 2000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(3, -60, 3000, FRAME_DATA)));
+
+    DeviceNavigator navigator;
+    TEST_ASSERT_EQUAL(DEVICE_FILTER_ALL, navigator.filter());
+    TEST_ASSERT_EQUAL_UINT32(3, navigator.matchedCount(devices));
+    TEST_ASSERT_EQUAL_STRING("ALL", navigator.filterName());
+
+    TEST_ASSERT_TRUE(navigator.selected(devices) == nullptr);
+    TEST_ASSERT_EQUAL(NAVIGATION_SELECTED_EXPIRED,
+                      navigator.sync(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 1);
+
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED, navigator.next(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 2);
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED, navigator.previous(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 1);
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED, navigator.previous(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 3);
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED, navigator.next(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 1);
+
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED,
+                      navigator.setFilter(DEVICE_FILTER_UNKNOWN, devices));
+    TEST_ASSERT_EQUAL_UINT32(3, navigator.matchedCount(devices));
+    TEST_ASSERT_EQUAL_UINT32(3, devices.deviceCount());
+    TEST_ASSERT_EQUAL_STRING("UNKNOWN", navigator.filterName());
+
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED, navigator.next(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 2);
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED,
+                      navigator.mark(devices, true, true, false));
+    TEST_ASSERT_EQUAL_UINT32(2, navigator.matchedCount(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 3);
+
+}
+
+void testMarkLastAndOnlyDevices() {
+    DeviceManager devices(100000);
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(1, -60, 1000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(2, -60, 2000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.setKnown(makeObservation(2,0,0).mac, true));
+
+    DeviceNavigator navigator;
+    navigator.sync(devices);
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED,
+                      navigator.setFilter(DEVICE_FILTER_UNKNOWN, devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 1);
+    TEST_ASSERT_EQUAL(NAVIGATION_EMPTY,
+                      navigator.mark(devices, true, true, false));
+    TEST_ASSERT_EQUAL_UINT32(0, navigator.matchedCount(devices));
+    TEST_ASSERT_FALSE(navigator.hasSelection());
+    TEST_ASSERT_FALSE(navigator.detailMode());
+
+    DeviceManager lastDevices(100000);
+    TEST_ASSERT_TRUE(lastDevices.update(
+        makeObservation(1, -60, 1000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(lastDevices.update(
+        makeObservation(2, -60, 2000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(lastDevices.setKnown(
+        makeObservation(2,0,0).mac, true));
+    DeviceNavigator lastNavigator;
+    lastNavigator.sync(lastDevices);
+    lastNavigator.setFilter(DEVICE_FILTER_UNKNOWN, lastDevices);
+    lastNavigator.next(lastDevices);
+    TEST_ASSERT_EQUAL(NAVIGATION_EMPTY,
+                      lastNavigator.mark(lastDevices, true, true, false));
+    TEST_ASSERT_EQUAL_UINT32(0, lastNavigator.matchedCount(lastDevices));
+}
+
+void testKnownFilterMarking() {
+    DeviceManager devices(100000);
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(1, -60, 1000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(2, -60, 2000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(3, -60, 3000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.setKnown(makeObservation(1,0,0).mac, true));
+    TEST_ASSERT_TRUE(devices.setKnown(makeObservation(2,0,0).mac, true));
+    TEST_ASSERT_TRUE(devices.setKnown(makeObservation(3,0,0).mac, true));
+
+    DeviceNavigator navigator;
+    navigator.sync(devices);
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED,
+                      navigator.setFilter(DEVICE_FILTER_KNOWN, devices));
+    TEST_ASSERT_EQUAL_UINT32(3, navigator.matchedCount(devices));
+    navigator.next(devices);
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 2);
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED,
+                      navigator.mark(devices, false, true, false));
+    TEST_ASSERT_EQUAL_UINT32(2, navigator.matchedCount(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 3);
+}
+
+void testDeviceNavigationExpiryAndSaveFailure() {
+    DeviceManager devices(5000);
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(1, -60, 5000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(2, -60, 6000, FRAME_DATA)));
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(3, -60, 7000, FRAME_DATA)));
+
+    DeviceNavigator navigator;
+    navigator.sync(devices);
+    navigator.next(devices);
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 2);
+
+    devices.expire(11001);
+    TEST_ASSERT_EQUAL(NAVIGATION_SELECTED_EXPIRED,
+                      navigator.sync(devices));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->mac[5] == 3);
+
+    TEST_ASSERT_EQUAL(NAVIGATION_NO_CHANGE,
+                      navigator.mark(devices, true, false, false));
+    TEST_ASSERT_FALSE(navigator.selected(devices)->known);
+
+    navigator.sync(devices);
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED,
+                      navigator.setFilter(DEVICE_FILTER_ALL, devices));
+    TEST_ASSERT_EQUAL_UINT32(1, navigator.matchedCount(devices));
+    TEST_ASSERT_EQUAL(NAVIGATION_CHANGED,
+                      navigator.mark(devices, true, true, false));
+    TEST_ASSERT_TRUE(navigator.selected(devices)->known);
+}
+
 void testManagementSsidParsing() {
     const uint8_t subtypes[] = {4, 5, 8};
     for (size_t i = 0; i < sizeof(subtypes); ++i) {
@@ -289,6 +425,10 @@ int main() {
     RUN_TEST(testEvictionPrefersUnknownLowActivityDevices);
     RUN_TEST(testRiskScoreAndTimestampUnderflow);
     RUN_TEST(testAlertActivationAndQuietPeriod);
+    RUN_TEST(testDeviceNavigationFiltersAndMarking);
+    RUN_TEST(testMarkLastAndOnlyDevices);
+    RUN_TEST(testKnownFilterMarking);
+    RUN_TEST(testDeviceNavigationExpiryAndSaveFailure);
     RUN_TEST(testManagementSsidParsing);
     return UNITY_END();
 }

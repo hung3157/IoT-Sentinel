@@ -2,8 +2,9 @@
 
 #include <Adafruit_SSD1306.h>
 
-#include "device_manager.h"
-#include "risk_engine.h"
+#include "tracking/device_manager.h"
+#include "tracking/device_navigator.h"
+#include "alert/risk_engine.h"
 
 class OledUi {
 public:
@@ -11,10 +12,16 @@ public:
 
     bool begin();
     void update(const DeviceManager& devices, size_t selectedIndex,
-                bool detailMode, unsigned long now);
+                bool detailMode, unsigned long now,
+                DeviceFilter filter = DEVICE_FILTER_ALL,
+                size_t matchedCount = 0,
+                size_t detailIndex = 0);
+    void showNotice(const char* notice, unsigned long now,
+                    unsigned long durationMs = 1800);
 
 private:
-    void renderList(const DeviceManager& devices, size_t selectedIndex);
+    void renderList(const DeviceManager& devices, size_t selectedIndex,
+                    DeviceFilter filter, size_t matchedCount);
     void renderDetail(const Device& device, unsigned long now);
     static const char* riskLabel(RiskLevel level);
     static const char* trendLabel(RssiTrend trend);
@@ -26,4 +33,6 @@ private:
     uint8_t address_;
     unsigned long lastRenderMs_;
     bool initialized_;
+    char notice_[18];
+    unsigned long noticeUntilMs_;
 };

@@ -1,9 +1,9 @@
-#include "persistent_settings.h"
+#include "storage/persistent_settings.h"
 
 #include <Preferences.h>
 #include <cstring>
 
-#include "device_manager.h"
+#include "tracking/device_manager.h"
 
 PersistentSettings::PersistentSettings() : knownCount_(0) {
     std::memset(knownMacs_, 0, sizeof(knownMacs_));
@@ -66,10 +66,9 @@ bool PersistentSettings::save(DeviceManager& devices) {
 
 bool PersistentSettings::setKnown(const uint8_t mac[6], bool known,
                                   DeviceManager& devices) {
-    if (!devices.setKnown(mac, known)) {
-        return false;
-    }
-
+    const Device* existing = devices.findByMac(mac);
+    const bool previousKnown =
+        existing != nullptr ? existing->known : false;
     const int index = findKnownIndex(mac);
     if (known) {
         if (index < 0) {
@@ -85,7 +84,23 @@ bool PersistentSettings::setKnown(const uint8_t mac[6], bool known,
         --knownCount_;
         std::memset(knownMacs_[knownCount_], 0, 6);
     }
-    return saveKnown();
+    if (!saveKnown()) {
+        if (known) {
+            if (index < 0 && knownCount_ > 0) {
+                --knownCount_;
+                std::memset(knownMacs_[knownCount_], 0, 6);
+            }
+        } else if (index >= 0) {
+            for (size_t i = knownCount_; i > (size_t)index; --i) {
+                std::memcpy(knownMacs_[i], knownMacs_[i - 1], 6);
+            }
+            std::memcpy(knownMacs_[index], mac, 6);
+            ++knownCount_;
+        }
+        devices.setKnown(mac, previousKnown);
+        return false;
+    }
+    return devices.setKnown(mac, known);
 }
 
 SentinelSettings& PersistentSettings::settings() {

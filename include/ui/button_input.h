@@ -7,11 +7,15 @@
 struct ButtonEvents {
     bool nextPressed;
     bool modePressed;
+    bool prevPressed;
+    bool markPressed;
+    bool filterPressed;
 };
 
 class ButtonInput {
 public:
     ButtonInput(uint8_t nextPin, uint8_t modePin,
+                uint8_t prevPin, uint8_t markPin, uint8_t filterPin,
                 unsigned long debounceMs =
                     SentinelConfig::kButtonDebounceMs);
 
@@ -30,5 +34,8 @@ private:
 
     ButtonState next_;
     ButtonState mode_;
+    ButtonState prev_;
+    ButtonState mark_;
+    ButtonState filter_;
     unsigned long debounceMs_;
 };

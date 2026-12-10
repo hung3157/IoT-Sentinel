@@ -1,4 +1,4 @@
-#include "channel_hopper.h"
+#include "wifi/channel_hopper.h"
 
 #include <esp_wifi.h>
 

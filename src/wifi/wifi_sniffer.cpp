@@ -1,9 +1,9 @@
-#include "wifi_sniffer.h"
+#include "wifi/wifi_sniffer.h"
 
 #include <WiFi.h>
 #include <cstring>
 
-#include "wifi_frame_parser.h"
+#include "wifi/wifi_frame_parser.h"
 
 WiFiSniffer* WiFiSniffer::activeInstance_ = nullptr;
 

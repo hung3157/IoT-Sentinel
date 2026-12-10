@@ -50,11 +50,25 @@ For a debug session, connect a supported JTAG debugger and run
 
 ## Project layout
 
-- `include/` — shared data types and module interfaces
-- `src/main.cpp` — firmware setup and main loop
-- `src/` — scanner, sniffer, device tracking, filtering, UI, and risk modules
-- `test/native/` — small host tests for logic that does not need an ESP32
-- `docs/hardware.md` — current pin defaults
+```text
+src/
+  main.cpp                 Firmware setup and main loop
+  wifi/                    Wi-Fi acquisition, frame parsing, and channel hopping
+  tracking/                Device tracking, filtering, distance, and navigation
+  alert/                   Risk assessment and alert control
+  ui/                      Buttons and OLED display
+  storage/                 Persistent settings and NVS
+include/
+  config.h                 Shared firmware configuration
+  <matching groups>/       Headers organized to match src/
+test/                      Native host tests
+tools/
+  serial_terminal.cpp      USB serial terminal for a connected ESP32
+docs/
+  hardware.md              Wiring and hardware notes
+platformio.ini             Firmware and native test build profiles
+Makefile                   Build, test, upload, and terminal targets
+```
 
 ## Wiring defaults
 
@@ -63,7 +77,10 @@ For a debug session, connect a supported JTAG debugger and run
 | SSD1306 SDA | 21 |
 | SSD1306 SCL | 22 |
 | NEXT button | 32 |
-| MODE button | 33 |
+| INSPECT/MODE button | 33 |
+| PREV button | 26 |
+| MARK button | 27 |
+| FILTER button | 18 |
 | Alert LED | 25 |
 
 Buttons connect to ground when pressed. Put a current-limiting resistor in
@@ -93,7 +110,13 @@ button-like commands back to its firmware. Type a key and press Enter:
 - `4` selects the previous detected device
 - `b` returns from help or details to the device list
 - `5` marks the selected device known or unknown
+- `f` cycles ALL -> UNKNOWN -> KNOWN -> ALL
 - `h` opens help and keeps it visible until `b` returns to the list; `q` quits
+
+The physical buttons use the same navigation rules: NEXT and PREV wrap within
+the active filter, INSPECT opens/closes details, MARK toggles KNOWN/UNKNOWN,
+and FILTER cycles ALL, UNKNOWN, and KNOWN. Alert evaluation always covers every
+tracked MAC, even when the OLED or terminal is showing a filtered view.
 
 The device list and detail screen include a cautious Wi-Fi role guess. The
 firmware counts beacon, probe-request, and probe-response frames over time
@@ -130,6 +153,7 @@ remain after a reboot:
 The terminal/simulator serial commands use the existing text protocol:
 
 - `K` toggles the selected device as KNOWN or UNKNOWN
+- `F` cycles ALL -> UNKNOWN -> KNOWN -> ALL
 - `C:-50,2.0` saves RSSI-at-1-meter and path-loss exponent
 - `Q60000` saves the alert quiet period in milliseconds
 - `E1` enables the alert LED; `E0` disables it

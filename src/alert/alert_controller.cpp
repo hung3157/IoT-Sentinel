@@ -1,4 +1,4 @@
-#include "alert_controller.h"
+#include "alert/alert_controller.h"
 
 #include "config.h"
 

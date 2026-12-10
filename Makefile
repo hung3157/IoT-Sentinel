@@ -53,10 +53,10 @@ size:
 test:
 	$(PIO) test -e native
 
-$(SIMULATOR): test/native/simulator.cpp
+$(SIMULATOR): tools/serial_terminal.cpp
 	mkdir -p .build
 	$(CXX) -std=c++11 -Wall -Wextra -Werror \
-	  test/native/simulator.cpp \
+	  tools/serial_terminal.cpp \
 	  -o $(SIMULATOR)
 
 simulator: $(SIMULATOR)

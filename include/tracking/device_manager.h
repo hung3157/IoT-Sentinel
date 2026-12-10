@@ -4,9 +4,9 @@
 #include <cstdint>
 
 #include "config.h"
-#include "distance_estimator.h"
-#include "radio_observation.h"
-#include "rssi_filter.h"
+#include "tracking/distance_estimator.h"
+#include "wifi/radio_observation.h"
+#include "tracking/rssi_filter.h"
 
 enum RssiTrend {
     RSSI_APPROACHING,

@@ -4,7 +4,7 @@
 #include <WiFi.h>
 
 #include "config.h"
-#include "radio_observation.h"
+#include "wifi/radio_observation.h"
 
 class WiFiScanner {
 public:

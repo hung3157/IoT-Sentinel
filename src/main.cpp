@@ -1,27 +1,30 @@
 #include <Arduino.h>
 #include <cstring>
 
-#include "button_input.h"
-#include "channel_hopper.h"
+#include "ui/button_input.h"
+#include "wifi/channel_hopper.h"
 #include "config.h"
-#include "alert_controller.h"
-#include "device_manager.h"
-#include "oled_ui.h"
-#include "persistent_settings.h"
-#include "risk_engine.h"
-#include "wifi_scanner.h"
-#include "wifi_sniffer.h"
+#include "alert/alert_controller.h"
+#include "tracking/device_manager.h"
+#include "tracking/device_navigator.h"
+#include "ui/oled_ui.h"
+#include "storage/persistent_settings.h"
+#include "alert/risk_engine.h"
+#include "wifi/wifi_scanner.h"
+#include "wifi/wifi_sniffer.h"
 
 WiFiScanner wifiScanner(SentinelConfig::kWifiScanIntervalMs);
 WiFiSniffer wifiSniffer;
 ChannelHopper channelHopper;
 DeviceManager deviceManager(SentinelConfig::kDeviceTimeoutMs);
 ButtonInput buttons(SentinelConfig::kNextButtonPin,
-                    SentinelConfig::kModeButtonPin);
+                    SentinelConfig::kModeButtonPin,
+                    SentinelConfig::kPrevButtonPin,
+                    SentinelConfig::kMarkButtonPin,
+                    SentinelConfig::kFilterButtonPin);
 OledUi oledUi(SentinelConfig::kOledSdaPin, SentinelConfig::kOledSclPin,
               SentinelConfig::kOledI2cAddress);
-static size_t selectedDevice = 0;
-static bool detailMode = false;
+static DeviceNavigator navigator;
 static bool snifferRunning = false;
 static bool scannerRunning = false;
 static unsigned long lastStatusReportMs = 0;
@@ -113,32 +116,86 @@ static String serialDeviceName(const Device& device) {
     return name;
 }
 
+static size_t selectedTableIndex() {
+    const Device* selected = navigator.selected(deviceManager);
+    if (selected == nullptr) {
+        return 0;
+    }
+    for (size_t i = 0; i < deviceManager.deviceCount(); ++i) {
+        if (deviceManager.deviceAt(i) == selected) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+static size_t selectedFilteredIndex() {
+    const Device* selected = navigator.selected(deviceManager);
+    if (selected == nullptr) {
+        return 0;
+    }
+    size_t filteredIndex = 0;
+    for (size_t i = 0; i < deviceManager.deviceCount(); ++i) {
+        const Device* device = deviceManager.deviceAt(i);
+        bool matches = navigator.filter() == DEVICE_FILTER_ALL ||
+                       (navigator.filter() == DEVICE_FILTER_UNKNOWN &&
+                        !device->known) ||
+                       (navigator.filter() == DEVICE_FILTER_KNOWN &&
+                        device->known);
+        if (matches) {
+            if (device == selected) {
+                return filteredIndex;
+            }
+            ++filteredIndex;
+        }
+    }
+    return 0;
+}
+
 static void handleSimulatorCommand(const char* command) {
     if (command[0] == 'R') {
         lastSimulatorReportMs = 0;
     } else if (command[0] == 'M') {
-        detailMode = !detailMode;
+        navigator.inspect();
         lastSimulatorReportMs = 0;
     } else if (command[0] == 'L') {
-        detailMode = false;
-        lastSimulatorReportMs = 0;
-    } else if (command[0] == 'N' && deviceManager.deviceCount() > 0) {
-        selectedDevice++;
-        if (selectedDevice >= deviceManager.deviceCount()) {
-            selectedDevice = 0;
+        if (navigator.detailMode()) {
+            navigator.inspect();
         }
         lastSimulatorReportMs = 0;
-    } else if (command[0] == 'P' && deviceManager.deviceCount() > 0) {
-        if (selectedDevice == 0) {
-            selectedDevice = deviceManager.deviceCount() - 1;
+    } else if (command[0] == 'N') {
+        navigator.next(deviceManager);
+        lastSimulatorReportMs = 0;
+    } else if (command[0] == 'P') {
+        navigator.previous(deviceManager);
+        lastSimulatorReportMs = 0;
+    } else if (command[0] == 'K') {
+        const Device* device = navigator.selected(deviceManager);
+        if (device == nullptr) {
+            navigator.sync(deviceManager);
+            Serial.println("Source left the list");
         } else {
-            selectedDevice--;
+            const bool newKnown = !device->known;
+            const bool saved = persistentSettings.setKnown(
+                device->mac, newKnown, deviceManager);
+            const NavigationResult result = navigator.mark(
+                deviceManager, newKnown, saved, false);
+            if (saved) {
+                Serial.printf("Saved: %s\n",
+                              newKnown ? "KNOWN" : "UNKNOWN");
+                oledUi.showNotice(
+                    newKnown ? "Saved: KNOWN" : "Saved: UNKNOWN", millis());
+            } else {
+                Serial.println("Save failed");
+                oledUi.showNotice("Save failed", millis());
+            }
+            if (result == NAVIGATION_EMPTY) {
+                Serial.println("List empty");
+            }
         }
         lastSimulatorReportMs = 0;
-    } else if (command[0] == 'K' && deviceManager.deviceCount() > 0) {
-        const Device* device = deviceManager.deviceAt(selectedDevice);
-        persistentSettings.setKnown(device->mac, !device->known,
-                                    deviceManager);
+    } else if (command[0] == 'F') {
+        navigator.cycleFilter(deviceManager);
         lastSimulatorReportMs = 0;
     } else if (command[0] == 'C') {
         float rssi = -50.0f;
@@ -206,8 +263,17 @@ static void sendSimulatorData(unsigned long now) {
     Serial.printf("@SCREEN|%lu|%u|%u|%u\n",
                   now,
                   (unsigned)deviceManager.deviceCount(),
-                  (unsigned)selectedDevice,
-                  detailMode ? 1U : 0U);
+                  (unsigned)selectedTableIndex(),
+                  navigator.detailMode() ? 1U : 0U);
+    char selectedMac[18] = "none";
+    if (navigator.selected(deviceManager) != nullptr) {
+        formatMac(navigator.selected(deviceManager)->mac,
+                  selectedMac, sizeof(selectedMac));
+    }
+    Serial.printf("@FILTER|%s|%u|%s\n",
+                  navigator.filterName(),
+                  (unsigned)navigator.matchedCount(deviceManager),
+                  selectedMac);
     for (size_t i = 0; i < deviceManager.deviceCount(); i++) {
         const Device* device = deviceManager.deviceAt(i);
         const RiskAssessment risk = riskEngine.evaluate(*device, now);
@@ -265,21 +331,35 @@ static void readWifi() {
 static void updateButtons(unsigned long now) {
     const ButtonEvents events = buttons.update(now);
 
-    if (events.nextPressed && deviceManager.deviceCount() > 0) {
-        selectedDevice++;
-        if (selectedDevice >= deviceManager.deviceCount()) {
-            selectedDevice = 0;
+    if (events.nextPressed) {
+        navigator.next(deviceManager);
+    }
+    if (events.prevPressed) {
+        navigator.previous(deviceManager);
+    }
+    if (events.modePressed) {
+        navigator.inspect();
+    }
+    if (events.markPressed) {
+        const Device* device = navigator.selected(deviceManager);
+        if (device == nullptr) {
+            navigator.sync(deviceManager);
+            oledUi.showNotice("Source left the list", now);
+        } else {
+            const bool newKnown = !device->known;
+            const bool saved = persistentSettings.setKnown(
+                device->mac, newKnown, deviceManager);
+            navigator.mark(deviceManager, newKnown, saved, false);
+            if (saved) {
+                oledUi.showNotice(
+                    newKnown ? "Saved: KNOWN" : "Saved: UNKNOWN", now);
+            } else {
+                oledUi.showNotice("Save failed", now);
+            }
         }
     }
-
-    if (events.modePressed) {
-        detailMode = !detailMode;
-    }
-
-    if (deviceManager.deviceCount() == 0) {
-        selectedDevice = 0;
-    } else if (selectedDevice >= deviceManager.deviceCount()) {
-        selectedDevice = deviceManager.deviceCount() - 1;
+    if (events.filterPressed) {
+        navigator.cycleFilter(deviceManager);
     }
 }
 
@@ -359,14 +439,25 @@ void loop() {
     readWifi();
 
     const unsigned long now = millis();
+    navigator.sync(deviceManager);
     if (now - lastDeviceExpireMs >=
         SentinelConfig::kDeviceExpireIntervalMs) {
         deviceManager.expire(now);
+        if (navigator.hasSelection() &&
+            navigator.selected(deviceManager) == nullptr) {
+            navigator.sync(deviceManager);
+            oledUi.showNotice("Source left the list", now);
+        } else {
+            navigator.sync(deviceManager);
+        }
         lastDeviceExpireMs = now;
     }
     updateButtons(now);
     updateAlert(now);
-    oledUi.update(deviceManager, selectedDevice, detailMode, now);
+    oledUi.update(deviceManager, selectedFilteredIndex(),
+                  navigator.detailMode(), now, navigator.filter(),
+                  navigator.matchedCount(deviceManager),
+                  selectedTableIndex());
     sendSimulatorData(now);
     printStatus(now);
 }

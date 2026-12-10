@@ -50,6 +50,9 @@ struct ScreenData {
     size_t selected;
     bool detailMode;
     std::vector<DeviceData> devices;
+    std::string filterName;
+    size_t filterCount;
+    std::string selectedMac;
 };
 
 static bool helpMode = false;
@@ -257,8 +260,14 @@ static DeviceGuess guessDevice(const DeviceData& device) {
 
 static void printList(const ScreenData& screen) {
     std::cout << "+------------------- IOT SENTINEL --------------------+\n";
-    if (screen.devices.empty()) {
+    std::cout << "| " << screen.filterName << " (" << screen.filterCount
+              << ")                                                   |\n";
+    if (screen.devices.empty() && screen.filterName == "ALL") {
         std::cout << "|                    Scanning...                      |\n";
+    } else if (screen.devices.empty() && screen.filterName == "UNKNOWN") {
+        std::cout << "|                 No unknown devices                  |\n";
+    } else if (screen.devices.empty() && screen.filterName == "KNOWN") {
+        std::cout << "|                  No known devices                   |\n";
     }
 
     size_t start = 0;
@@ -341,6 +350,7 @@ static void printHelpScreen() {
               << "  4  Select the previous detected device\n"
               << "  b  Return to the device list\n"
               << "  5  Mark the selected device known or unknown\n"
+              << "  f  Cycle ALL -> UNKNOWN -> KNOWN -> ALL\n"
               << "  h  Show this help\n"
               << "  q  Quit\n\n"
               << "Press b to return to the device list.\n"
@@ -362,7 +372,7 @@ static void printScreen(const ScreenData& screen) {
     std::cout << "ESP32 connected | Uptime: " << screen.timeMs / 1000
               << " s | Devices: " << screen.devices.size() << "\n\n";
     std::cout << "Keys (press Enter): 1 refresh, 2 list/details, "
-                 "3 next, 4 previous, b list, 5 known/unknown, h help, q quit\n> "
+                 "3 next, 4 previous, b list, 5 known/unknown, f filter, h help, q quit\n> "
               << std::flush;
 }
 
@@ -388,6 +398,10 @@ static bool processLine(const std::string& line, ScreenData& screen) {
         screen.selected = (size_t)std::strtoul(fields[3].c_str(), NULL, 10);
         screen.detailMode = std::atoi(fields[4].c_str()) != 0;
         screen.devices.clear();
+    } else if (fields[0] == "@FILTER" && fields.size() == 4) {
+        screen.filterName = fields[1];
+        screen.filterCount = std::strtoul(fields[2].c_str(), NULL, 10);
+        screen.selectedMac = fields[3];
     } else if (fields[0] == "@DEVICE") {
         DeviceData device{};
         if (readDevice(fields, device)) {
@@ -397,6 +411,26 @@ static bool processLine(const std::string& line, ScreenData& screen) {
                       << fields.size() << " fields).\n";
         }
     } else if (fields[0] == "@END") {
+        if (screen.filterName == "UNKNOWN" ||
+            screen.filterName == "KNOWN") {
+            std::vector<DeviceData> filtered;
+            for (size_t i = 0; i < screen.devices.size(); ++i) {
+                if ((screen.filterName == "UNKNOWN" &&
+                     !screen.devices[i].known) ||
+                    (screen.filterName == "KNOWN" &&
+                     screen.devices[i].known)) {
+                    filtered.push_back(screen.devices[i]);
+                }
+            }
+            screen.devices.swap(filtered);
+        }
+        screen.selected = 0;
+        for (size_t i = 0; i < screen.devices.size(); ++i) {
+            if (screen.devices[i].mac == screen.selectedMac) {
+                screen.selected = i;
+                break;
+            }
+        }
         printScreen(screen);
         return true;
     }
@@ -457,6 +491,8 @@ int main(int argc, char** argv) {
               << std::flush;
 
     ScreenData screen{};
+    screen.filterName = "ALL";
+    screen.filterCount = 0;
     std::string inputLine;
     std::string serialLine;
     const time_t startTime = time(NULL);
@@ -546,6 +582,9 @@ int main(int argc, char** argv) {
                         sendCommand(serialFd, 'N');
                     } else if (command == '5') {
                         sendCommand(serialFd, 'K');
+                    } else if (command == 'f' || command == 'F') {
+                        helpMode = false;
+                        sendCommand(serialFd, 'F');
                     } else {
                         std::cout << "Unknown key. Press h for help.\n";
                     }

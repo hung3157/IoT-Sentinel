@@ -1,6 +1,6 @@
 #pragma once
 
-#include "device_manager.h"
+#include "tracking/device_manager.h"
 
 enum RiskLevel {
     RISK_LOW,

@@ -1,4 +1,4 @@
-#include "oled_ui.h"
+#include "ui/oled_ui.h"
 
 #include <cstring>
 
@@ -11,7 +11,10 @@ OledUi::OledUi(uint8_t sdaPin, uint8_t sclPin, uint8_t address)
       sclPin_(sclPin),
       address_(address),
       lastRenderMs_(0),
-      initialized_(false) {}
+      initialized_(false),
+      noticeUntilMs_(0) {
+    notice_[0] = '\0';
+}
 
 bool OledUi::begin() {
     Wire.begin(sdaPin_, sclPin_);
@@ -26,8 +29,18 @@ bool OledUi::begin() {
     return true;
 }
 
+void OledUi::showNotice(const char* notice, unsigned long now,
+                        unsigned long durationMs) {
+    std::strncpy(notice_, notice, sizeof(notice_) - 1);
+    notice_[sizeof(notice_) - 1] = '\0';
+    noticeUntilMs_ = now + durationMs;
+}
+
 void OledUi::update(const DeviceManager& devices, size_t selectedIndex,
-                    bool detailMode, unsigned long now) {
+                    bool detailMode, unsigned long now,
+                    DeviceFilter filter,
+                    size_t matchedCount,
+                    size_t detailIndex) {
     if (!initialized_ ||
         (now - lastRenderMs_) < SentinelConfig::kOledRefreshIntervalMs) {
         return;
@@ -36,26 +49,50 @@ void OledUi::update(const DeviceManager& devices, size_t selectedIndex,
     display_.clearDisplay();
 
     if (detailMode && devices.deviceCount() > 0) {
-        size_t index = selectedIndex;
+        size_t index = detailIndex;
         if (index >= devices.deviceCount()) {
             index = 0;
         }
         renderDetail(*devices.deviceAt(index), now);
     } else {
-        renderList(devices, selectedIndex);
+        renderList(devices, selectedIndex, filter, matchedCount);
     }
 
+    if (notice_[0] != '\0') {
+        if (now >= noticeUntilMs_) {
+            notice_[0] = '\0';
+        } else {
+            display_.fillRect(0, 52, 128, 12, SSD1306_BLACK);
+            display_.setCursor(0, 52);
+            display_.print(notice_);
+        }
+    }
     display_.display();
 }
 
-void OledUi::renderList(const DeviceManager& devices, size_t selectedIndex) {
+void OledUi::renderList(const DeviceManager& devices, size_t selectedIndex,
+                        DeviceFilter filter, size_t matchedCount) {
     display_.setCursor(0, 0);
-    display_.println("IOT SENTINEL");
+    if (filter == DEVICE_FILTER_UNKNOWN) {
+        display_.printf("UNKNOWN (%u)", (unsigned)matchedCount);
+    } else if (filter == DEVICE_FILTER_KNOWN) {
+        display_.printf("KNOWN (%u)", (unsigned)matchedCount);
+    } else {
+        display_.printf("ALL (%u)", (unsigned)matchedCount);
+    }
     display_.drawFastHLine(0, 10, 128, SSD1306_WHITE);
 
-    if (devices.deviceCount() == 0) {
+    if (matchedCount == 0) {
         display_.setCursor(0, 26);
-        display_.println("Scanning...");
+        if (devices.deviceCount() == 0) {
+            display_.println("Scanning...");
+        } else if (filter == DEVICE_FILTER_UNKNOWN) {
+            display_.println("No unknown devices");
+        } else if (filter == DEVICE_FILTER_KNOWN) {
+            display_.println("No known devices");
+        } else {
+            display_.println("No devices");
+        }
         return;
     }
 

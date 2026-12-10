@@ -1,4 +1,4 @@
-#include "risk_engine.h"
+#include "alert/risk_engine.h"
 
 RiskAssessment RiskEngine::evaluate(const Device& device,
                                     unsigned long now) const {

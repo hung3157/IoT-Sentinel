@@ -5,7 +5,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
 
-#include "radio_observation.h"
+#include "wifi/radio_observation.h"
 
 class WiFiSniffer {
 public:
