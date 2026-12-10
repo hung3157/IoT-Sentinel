@@ -4,8 +4,10 @@
 #include "button_input.h"
 #include "channel_hopper.h"
 #include "config.h"
+#include "alert_controller.h"
 #include "device_manager.h"
 #include "oled_ui.h"
+#include "persistent_settings.h"
 #include "risk_engine.h"
 #include "wifi_scanner.h"
 #include "wifi_sniffer.h"
@@ -26,7 +28,9 @@ static unsigned long lastStatusReportMs = 0;
 static unsigned long lastSimulatorReportMs = 0;
 static unsigned long lastDeviceExpireMs = 0;
 static RiskEngine riskEngine;
-static char simulatorCommand[8];
+static AlertController alertController;
+static PersistentSettings persistentSettings;
+static char simulatorCommand[64];
 static size_t simulatorCommandLength = 0;
 
 static void startWifi() {
@@ -71,6 +75,25 @@ static const char* riskName(RiskLevel level) {
     return "LOW";
 }
 
+static const char* riskReasonName(uint32_t reasons) {
+    if (reasons & RISK_REASON_STRONG_RSSI) {
+        return "STRONG_RSSI";
+    }
+    if (reasons & RISK_REASON_APPROACHING) {
+        return "APPROACHING";
+    }
+    if (reasons & RISK_REASON_PERSISTENT) {
+        return "PERSISTENT";
+    }
+    if (reasons & RISK_REASON_HIGH_ACTIVITY) {
+        return "HIGH_ACTIVITY";
+    }
+    if (reasons & RISK_REASON_UNKNOWN) {
+        return "UNKNOWN";
+    }
+    return "NORMAL";
+}
+
 static String serialDeviceName(const Device& device) {
     if (!device.hasSSID) {
         char mac[18];
@@ -90,34 +113,72 @@ static String serialDeviceName(const Device& device) {
     return name;
 }
 
-static void handleSimulatorCommand(char command) {
-    if (command == 'R') {
+static void handleSimulatorCommand(const char* command) {
+    if (command[0] == 'R') {
         lastSimulatorReportMs = 0;
-    } else if (command == 'M') {
+    } else if (command[0] == 'M') {
         detailMode = !detailMode;
         lastSimulatorReportMs = 0;
-    } else if (command == 'L') {
+    } else if (command[0] == 'L') {
         detailMode = false;
         lastSimulatorReportMs = 0;
-    } else if (command == 'N' && deviceManager.deviceCount() > 0) {
+    } else if (command[0] == 'N' && deviceManager.deviceCount() > 0) {
         selectedDevice++;
         if (selectedDevice >= deviceManager.deviceCount()) {
             selectedDevice = 0;
         }
         lastSimulatorReportMs = 0;
-    } else if (command == 'P' && deviceManager.deviceCount() > 0) {
+    } else if (command[0] == 'P' && deviceManager.deviceCount() > 0) {
         if (selectedDevice == 0) {
             selectedDevice = deviceManager.deviceCount() - 1;
         } else {
             selectedDevice--;
         }
         lastSimulatorReportMs = 0;
-    } else if (command == 'K' && deviceManager.deviceCount() > 0) {
+    } else if (command[0] == 'K' && deviceManager.deviceCount() > 0) {
         const Device* device = deviceManager.deviceAt(selectedDevice);
-        deviceManager.setKnown(device->mac, !device->known);
+        persistentSettings.setKnown(device->mac, !device->known,
+                                    deviceManager);
         lastSimulatorReportMs = 0;
-    } else if (command != 'R' && command != 'M' && command != 'L' &&
-               command != 'N' && command != 'P' && command != 'K') {
+    } else if (command[0] == 'C') {
+        float rssi = -50.0f;
+        float exponent = 2.0f;
+        const char* args = command + 1;
+        if (args[0] == ':') {
+            ++args;
+        }
+        if (sscanf(args, "%f,%f", &rssi, &exponent) == 2 &&
+            rssi < 0.0f && exponent > 0.0f &&
+            exponent <= 10.0f) {
+            persistentSettings.settings().rssiAtOneMeterDbm = rssi;
+            persistentSettings.settings().pathLossExponent = exponent;
+            if (!persistentSettings.save(deviceManager)) {
+                Serial.println("Failed to save calibration");
+                return;
+            }
+            Serial.printf("Calibration saved: RSSI1m=%.1f n=%.2f\n",
+                          rssi, exponent);
+        } else {
+            Serial.println("Invalid calibration value");
+        }
+    } else if (command[0] == 'Q') {
+        unsigned long quietMs = 60000;
+        if (sscanf(command + 1, "%lu", &quietMs) == 1) {
+            persistentSettings.settings().alertQuietPeriodMs = quietMs;
+            alertController.setQuietPeriod(quietMs);
+            persistentSettings.save(deviceManager);
+            Serial.printf("Alert quiet period saved: %lu ms\n", quietMs);
+        }
+    } else if (command[0] == 'E') {
+        int enabled = 1;
+        if (sscanf(command + 1, "%d", &enabled) == 1) {
+            persistentSettings.settings().ledEnabled = enabled != 0;
+            persistentSettings.save(deviceManager);
+            Serial.printf("Alert LED %s\n",
+                          persistentSettings.settings().ledEnabled
+                              ? "enabled" : "disabled");
+        }
+    } else {
         Serial.println("Unknown simulator command");
     }
 }
@@ -128,7 +189,7 @@ static void readSimulatorCommands() {
         if (value == '\n' || value == '\r') {
             if (simulatorCommandLength > 0) {
                 simulatorCommand[simulatorCommandLength] = '\0';
-                handleSimulatorCommand(simulatorCommand[0]);
+                handleSimulatorCommand(simulatorCommand);
                 simulatorCommandLength = 0;
             }
         } else if (simulatorCommandLength < sizeof(simulatorCommand) - 1) {
@@ -234,7 +295,8 @@ static void updateAlert(unsigned long now) {
         }
     }
 
-    if (highRiskFound) {
+    const bool alertActive = alertController.update(highRiskFound, now);
+    if (persistentSettings.settings().ledEnabled && alertActive) {
         digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
     } else {
         digitalWrite(SentinelConfig::kAlertLedPin, LOW);
@@ -258,7 +320,7 @@ static void printStatus(unsigned long now) {
         formatMac(device->mac, mac, sizeof(mac));
         Serial.printf(
             "%s RSSI raw=%d avg=%.1f dBm CH=%d packets=%lu "
-            "rate=%u/min age=%lus trend=%s risk=%s(%u)\n",
+            "rate=%u/min age=%lus trend=%s risk=%s(%u) reason=%s\n",
             mac,
             device->rawRSSI, device->filteredRSSI,
             device->channel,
@@ -266,7 +328,8 @@ static void printStatus(unsigned long now) {
             device->packetsPerMinute,
             (now - device->lastSeen) / 1000UL,
             trendName(device->rssiTrend),
-            riskName(risk.level), risk.score);
+            riskName(risk.level), risk.score,
+            riskReasonName(risk.reasons));
     }
 
     lastStatusReportMs = now;
@@ -275,6 +338,12 @@ static void printStatus(unsigned long now) {
 void setup() {
     Serial.begin(115200);
     delay(1000);
+
+    if (!persistentSettings.begin(deviceManager)) {
+        Serial.println("NVS unavailable; using runtime defaults");
+    }
+    alertController.setQuietPeriod(
+        persistentSettings.settings().alertQuietPeriodMs);
 
     startWifi();
     buttons.begin();

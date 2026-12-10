@@ -45,5 +45,8 @@ constexpr unsigned long kRiskPersistenceSeenCount = 30;
 constexpr unsigned int kRiskMaxScore = 100;
 constexpr unsigned int kRiskMediumMaxScore = 30;
 constexpr unsigned int kRiskHighMaxScore = 60;
+constexpr unsigned long kAlertActivationMs = 3000;
+constexpr unsigned long kAlertClearMs = 5000;
+constexpr unsigned long kAlertQuietPeriodMs = 60000;
 
 }

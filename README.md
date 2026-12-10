@@ -116,6 +116,28 @@ serial terminal program, and builds the firmware for `ENV` (default
 `esp32dev`). `make size` reports memory use, and `make clean` removes generated
 build files for `ENV`.
 
+## Persistent settings and alert controls
+
+The firmware stores settings and KNOWN MAC addresses in ESP32 NVS, so they
+remain after a reboot:
+
+- RSSI-at-1-meter calibration
+- RSSI path-loss exponent
+- Alert LED enable/disable
+- Alert quiet period
+- Known-device MAC addresses
+
+The terminal/simulator serial commands use the existing text protocol:
+
+- `K` toggles the selected device as KNOWN or UNKNOWN
+- `C:-50,2.0` saves RSSI-at-1-meter and path-loss exponent
+- `Q60000` saves the alert quiet period in milliseconds
+- `E1` enables the alert LED; `E0` disables it
+
+Risk output includes one primary reason: UNKNOWN, STRONG_RSSI,
+PERSISTENT, APPROACHING, or HIGH_ACTIVITY. These reasons explain heuristic
+components and do not identify a hidden or malicious device.
+
 ## RSSI calibration
 
 The default `RSSI_1m = -50 dBm` and path-loss exponent `n = 2.0` are placeholders,

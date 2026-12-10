@@ -119,7 +119,7 @@ void OledUi::renderDetail(const Device& device, unsigned long now) {
     }
     display_.setCursor(0, 52);
     display_.printf("RISK~ %s %s", riskLabel(risk.level),
-                    trendLabel(device.rssiTrend));
+                    riskReasonLabel(risk.reasons));
 }
 
 const char* OledUi::riskLabel(RiskLevel level) {
@@ -144,4 +144,23 @@ const char* OledUi::trendLabel(RssiTrend trend) {
             return "AWAY";
     }
     return "UNKNOWN";
+}
+
+const char* OledUi::riskReasonLabel(uint32_t reasons) {
+    if (reasons & RISK_REASON_STRONG_RSSI) {
+        return "STRONG";
+    }
+    if (reasons & RISK_REASON_APPROACHING) {
+        return "CLOSER";
+    }
+    if (reasons & RISK_REASON_PERSISTENT) {
+        return "PERSIST";
+    }
+    if (reasons & RISK_REASON_HIGH_ACTIVITY) {
+        return "ACTIVE";
+    }
+    if (reasons & RISK_REASON_UNKNOWN) {
+        return "UNKNOWN";
+    }
+    return "NORMAL";
 }

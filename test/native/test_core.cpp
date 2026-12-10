@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 
+#include "alert_controller.h"
 #include "device_manager.h"
 #include "distance_estimator.h"
 #include "risk_engine.h"
@@ -196,6 +197,8 @@ void testRiskScoreAndTimestampUnderflow() {
     risk = engine.evaluate(device, 1000);
     TEST_ASSERT_EQUAL_UINT8(30, risk.score);
     TEST_ASSERT_EQUAL(RISK_LOW, risk.level);
+    TEST_ASSERT_TRUE((risk.reasons & RISK_REASON_UNKNOWN) != 0);
+    TEST_ASSERT_TRUE((risk.reasons & RISK_REASON_PERSISTENT) == 0);
 
     device.seenCount = 30;
     device.packetsPerMinute = 60;
@@ -209,6 +212,26 @@ void testRiskScoreAndTimestampUnderflow() {
     risk = engine.evaluate(device, 1000);
     TEST_ASSERT_EQUAL_UINT8(100, risk.score);
     TEST_ASSERT_EQUAL(RISK_HIGH, risk.level);
+    TEST_ASSERT_TRUE((risk.reasons & RISK_REASON_STRONG_RSSI) != 0);
+    TEST_ASSERT_TRUE((risk.reasons & RISK_REASON_APPROACHING) != 0);
+    TEST_ASSERT_TRUE((risk.reasons & RISK_REASON_PERSISTENT) != 0);
+    TEST_ASSERT_TRUE((risk.reasons & RISK_REASON_HIGH_ACTIVITY) != 0);
+}
+
+void testAlertActivationAndQuietPeriod() {
+    AlertController alert(10000);
+    TEST_ASSERT_FALSE(alert.update(true, 1000));
+    TEST_ASSERT_FALSE(alert.update(true, 3999));
+    TEST_ASSERT_TRUE(alert.update(true, 4000));
+
+    TEST_ASSERT_TRUE(alert.update(true, 5000));
+    TEST_ASSERT_TRUE(alert.update(false, 6000));
+    TEST_ASSERT_TRUE(alert.update(false, 10999));
+    TEST_ASSERT_FALSE(alert.update(false, 11000));
+
+    TEST_ASSERT_FALSE(alert.update(true, 15000));
+    TEST_ASSERT_FALSE(alert.update(true, 17999));
+    TEST_ASSERT_TRUE(alert.update(true, 21000));
 }
 
 void testManagementSsidParsing() {
@@ -265,6 +288,7 @@ int main() {
     RUN_TEST(testPacketRateSurvivesWindowRollover);
     RUN_TEST(testEvictionPrefersUnknownLowActivityDevices);
     RUN_TEST(testRiskScoreAndTimestampUnderflow);
+    RUN_TEST(testAlertActivationAndQuietPeriod);
     RUN_TEST(testManagementSsidParsing);
     return UNITY_END();
 }

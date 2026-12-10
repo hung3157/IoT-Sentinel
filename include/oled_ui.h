@@ -18,6 +18,7 @@ private:
     void renderDetail(const Device& device, unsigned long now);
     static const char* riskLabel(RiskLevel level);
     static const char* trendLabel(RssiTrend trend);
+    static const char* riskReasonLabel(uint32_t reasons);
 
     Adafruit_SSD1306 display_;
     uint8_t sdaPin_;
