@@ -18,14 +18,14 @@ constexpr uint8_t kFilterButtonPin = 18;
 constexpr uint8_t kAlertLedPin = 25;
 constexpr unsigned long kButtonDebounceMs = 20;
 constexpr unsigned long kOledRefreshIntervalMs = 1000;
-constexpr unsigned long kInitialDiscoveryPeriodMs = 10000;
+constexpr unsigned long kInitialDiscoveryPeriodMs = 15000;
 
 constexpr uint8_t kFirstWifiChannel = 1;
 constexpr uint8_t kLastWifiChannel = 13;
-constexpr unsigned long kChannelDwellTimeMs = 250;
+constexpr unsigned long kChannelDwellTimeMs = 500;
 constexpr unsigned long kWifiScanIntervalMs = 5000;
 
-constexpr size_t kMaxDevices = 32;
+constexpr size_t kMaxDevices = 64;
 constexpr size_t kMaxScanObservations = 32;
 constexpr unsigned long kDeviceTimeoutMs = 300000;
 constexpr unsigned long kDeviceExpireIntervalMs = 2000;

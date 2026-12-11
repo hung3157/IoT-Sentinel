@@ -163,9 +163,11 @@ void testPacketRateSurvivesWindowRollover() {
 
 void testEvictionPrefersUnknownLowActivityDevices() {
     DeviceManager devices(100000);
-    for (uint8_t suffix = 1; suffix <= DeviceManager::kMaxDevices; ++suffix) {
+    for (uint16_t suffix = 1;
+         suffix <= DeviceManager::kMaxDevices; ++suffix) {
         TEST_ASSERT_TRUE(devices.update(
-            makeObservation(suffix, -60, 1000 + suffix)));
+            makeObservation((uint8_t)suffix, -60,
+                            1000 + suffix)));
     }
 
     const uint8_t knownMac[6] = {0x02, 0, 0, 0, 0, 1};
@@ -176,13 +178,17 @@ void testEvictionPrefersUnknownLowActivityDevices() {
             makeObservation(2, -60, timestamp)));
     }
 
-    TEST_ASSERT_TRUE(devices.update(makeObservation(33, -50, 8000)));
+    const uint8_t newDeviceSuffix =
+        (uint8_t)(DeviceManager::kMaxDevices + 1);
+    TEST_ASSERT_TRUE(devices.update(
+        makeObservation(newDeviceSuffix, -50, 8000)));
     TEST_ASSERT_EQUAL_UINT32(DeviceManager::kMaxDevices,
                              devices.deviceCount());
     TEST_ASSERT_NOT_NULL(devices.findByMac(knownMac));
     TEST_ASSERT_NOT_NULL(devices.findByMac(makeObservation(2, 0, 0).mac));
     TEST_ASSERT_NULL(devices.findByMac(makeObservation(3, 0, 0).mac));
-    TEST_ASSERT_NOT_NULL(devices.findByMac(makeObservation(33, 0, 0).mac));
+    TEST_ASSERT_NOT_NULL(devices.findByMac(
+        makeObservation(newDeviceSuffix, 0, 0).mac));
 }
 
 void testRiskScoreAndTimestampUnderflow() {

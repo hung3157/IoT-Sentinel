@@ -144,13 +144,20 @@ void WiFiSniffer::handlePacket(
         pending.hasSSID = extractManagementSsid(
             frame, length, pending.ssid, sizeof(pending.ssid));
     } else if (packetType == WIFI_PKT_DATA && frameType == 2) {
-        if (length < 16) {
+        if (length < 24) {
             return;
         }
         pending.frameType = FRAME_DATA;
-        std::memcpy(pending.mac, frame + 10, sizeof(pending.mac));
+        const bool toDs = (frameControl & 0x0100) != 0;
+        const bool fromDs = (frameControl & 0x0200) != 0;
+        if (toDs && fromDs && length >= 30) {
+            std::memcpy(pending.mac, frame + 24, sizeof(pending.mac));
+        } else {
+            std::memcpy(pending.mac, frame + 10, sizeof(pending.mac));
+        }
     } else if (packetType == WIFI_PKT_CTRL && frameType == 1) {
-        if (subtype < 8 || subtype == 12 || subtype == 13 ||
+        if ((subtype < 8 || subtype == 10 || subtype == 12 ||
+             subtype == 13) ||
             length < 16) {
             return;
         }

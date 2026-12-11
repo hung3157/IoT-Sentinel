@@ -9,7 +9,7 @@
 
 class WiFiSniffer {
 public:
-    static const size_t kQueueCapacity = 64;
+    static const size_t kQueueCapacity = 256;
 
     WiFiSniffer();
 

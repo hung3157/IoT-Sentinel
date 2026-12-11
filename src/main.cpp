@@ -279,6 +279,11 @@ static void sendSimulatorData(unsigned long now) {
                   navigator.filterName(),
                   (unsigned)navigator.matchedCount(deviceManager),
                   selectedMac);
+    if (snifferRunning) {
+        Serial.printf("@SNIFFER|CH%u|DROPPED%lu\n",
+                      (unsigned)channelHopper.currentChannel(),
+                      (unsigned long)wifiSniffer.droppedCount());
+    }
     for (size_t i = 0; i < deviceManager.deviceCount(); i++) {
         const Device* device = deviceManager.deviceAt(i);
         const RiskAssessment risk = riskEngine.evaluate(*device, now);
@@ -318,7 +323,7 @@ static void readWifi() {
 
         RadioObservation observation;
         int count = 0;
-        while (count < 16 && wifiSniffer.popObservation(observation)) {
+        while (count < 64 && wifiSniffer.popObservation(observation)) {
             deviceManager.update(observation);
             count++;
         }
