@@ -375,7 +375,7 @@ static bool updateButtons(unsigned long now) {
            events.markPressed || events.filterPressed;
 }
 
-static void updateAlert(unsigned long now) {
+static void updateAlert(unsigned long now, bool initialScan) {
     bool highRiskFound = false;
 
     for (size_t i = 0; i < deviceManager.deviceCount(); i++) {
@@ -388,6 +388,13 @@ static void updateAlert(unsigned long now) {
     }
 
     const bool alertActive = alertController.update(highRiskFound, now);
+    if (initialScan) {
+        digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
+        alertLedBlinkActive = false;
+        alertLedOn = true;
+        return;
+    }
+
     if (!persistentSettings.settings().ledEnabled ||
         !alertActive || !highRiskFound) {
         digitalWrite(SentinelConfig::kAlertLedPin, LOW);
@@ -410,6 +417,15 @@ static void updateAlert(unsigned long now) {
         lastAlertLedToggleMs = now;
         digitalWrite(SentinelConfig::kAlertLedPin,
                       alertLedOn ? HIGH : LOW);
+    }
+}
+
+static void indicateStartup() {
+    for (uint8_t blink = 0; blink < 3; ++blink) {
+        digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
+        delay(120);
+        digitalWrite(SentinelConfig::kAlertLedPin, LOW);
+        delay(120);
     }
 }
 
@@ -446,6 +462,10 @@ static void printStatus(unsigned long now) {
 }
 
 void setup() {
+    pinMode(SentinelConfig::kAlertLedPin, OUTPUT);
+    digitalWrite(SentinelConfig::kAlertLedPin, LOW);
+    indicateStartup();
+
     Serial.begin(115200);
     delay(1000);
 
@@ -457,8 +477,6 @@ void setup() {
 
     startWifi();
     buttons.begin();
-    pinMode(SentinelConfig::kAlertLedPin, OUTPUT);
-    digitalWrite(SentinelConfig::kAlertLedPin, LOW);
     if (!oledUi.begin()) {
         Serial.println("OLED initialization failed; continuing without display");
     }
@@ -492,7 +510,7 @@ void loop() {
         }
         lastDeviceExpireMs = now;
     }
-    updateAlert(now);
+    updateAlert(now, !initialScanComplete);
     oledUi.update(deviceManager, selectedFilteredIndex(),
                   navigator.detailMode(), now, navigator.filter(),
                   navigator.matchedCount(deviceManager),
