@@ -10,8 +10,7 @@ The handheld setup uses an ESP32 DevKit V1 / ESP-WROOM-32, a 128×64 SSD1306
 I2C OLED, five push buttons, and an alert LED with a series resistor. The OLED
 provides a device list and a detail view; NEXT, PREV, INSPECT/MODE, MARK, and
 FILTER navigate the tracked MACs, mark familiar addresses, and choose a list
-filter. See [Known limitations](#known-limitations) before relying on the
-filtered OLED list: its displayed rows do not currently follow the filter.
+filter.
 
 ## Table of contents
 
@@ -61,8 +60,9 @@ On startup, the serial output should include:
 
 The default build first prints `Starting passive WiFi sniffer...`. If sniffer
 initialization fails, it reports `Sniffer failed; trying WiFi scanner instead`
-and then `Using periodic WiFi scan` if the fallback starts. The OLED may show
-`Scanning...` until it has tracked a source.
+and then `Using periodic WiFi scan` if the fallback starts. The OLED shows
+`INITIAL WIFI SCAN` for 15 seconds while it collects devices. After that, the
+device list shows `Scanning...` if no trackable source has been observed.
 
 `make monitor` and `make simulator` both need exclusive access to the board's
 USB serial port. Close the serial monitor before starting the interactive
@@ -138,9 +138,10 @@ interactive terminal. See [Calibration and persistent settings](#calibration-and
 The OLED list header shows the selected filter and matching count, such as
 `UNKNOWN (4)`. It is intended to show up to three rows with a selection marker,
 KNOWN/UNKNOWN status, a shortened SSID or MAC suffix, and raw RSSI. Inspect
-shows the selected MAC, channel, raw and filtered RSSI, estimated distance,
-and risk level/reason. The terminal displays a fuller record, including the
-selected MAC, activity, packet counts, and heuristic role/vendor hints.
+shows the selected MAC, role guess, SSID, filtered RSSI, estimated distance,
+channel, age, observation count, RSSI trend, and risk score. The terminal
+displays a fuller record, including the selected MAC, activity, packet counts,
+and heuristic role/vendor hints.
 
 The filter order is ALL → UNKNOWN → KNOWN → ALL. UNKNOWN means the user has not
 marked that MAC as familiar; KNOWN means the user has marked it. The count is
@@ -148,15 +149,6 @@ the number of tracked MACs matching that state. Filtering changes navigation
 and display state; it does not stop scanning or remove devices from risk
 evaluation. The terminal filters its received device records and uses the
 firmware's selected MAC address when marking.
-
-**OLED filtered-list limitation:** the current OLED renderer uses a filtered
-selection index but iterates the unfiltered device table for its rows. With
-UNKNOWN or KNOWN selected, displayed rows can therefore include nonmatching
-MACs and the `>` marker can point at a different MAC from the one selected by
-the navigation logic. A physical MARK acts on the navigation logic's selected
-MAC, not necessarily the row under the OLED marker. Until this is corrected,
-use the terminal view for filtered selection and marking, or use ALL on the
-OLED.
 
 KNOWN/UNKNOWN is a user-maintained label, not a risk level. LOW/MEDIUM/HIGH is
 calculated separately from observations. For example, marking a familiar
@@ -185,10 +177,12 @@ record regardless of the visible filter.
 
 The default `esp32dev` profile uses promiscuous reception for management,
 data, and selected control-frame metadata. It hops channels 1–13, dwelling
-250 ms per channel. **Channel hopping** means switching the receiver between
-Wi-Fi channels in sequence; packets on other channels are not heard during a
-dwell. The callback copies metadata into a bounded queue and the main loop
-processes it later. The firmware does not decode payloads or collect
+500 ms per channel. The initial OLED discovery screen remains visible for
+15 seconds. The sniffer uses a 256-observation callback queue and tracks up to
+64 MAC addresses at a time. **Channel hopping** means switching the receiver
+between Wi-Fi channels in sequence; packets on other channels are not heard
+during a dwell. The callback copies metadata into a bounded queue and the main
+loop processes it later. The firmware does not decode payloads or collect
 credentials.
 
 The `esp32dev-scan` profile uses asynchronous `WiFi.scanNetworks()` scans,
@@ -250,7 +244,9 @@ to KNOWN or UNKNOWN. HIGH must persist for 3 seconds before the alert activates.
 After no tracked MAC is HIGH for 5 seconds, the alert turns off; the controller
 then observes the configured quiet period (60 seconds by default) before
 another activation. The LED can be disabled through the persistent settings
-command `E0`.
+command `E0`. Independently of alert settings, the LED flashes three times at
+startup and stays on during the initial 15-second scan; after that it indicates
+active alerts.
 
 The `PERSISTENT` factor has two alternative triggers. It can be added after 30
 observations, but it can also be added solely because 60 seconds have elapsed
@@ -284,7 +280,7 @@ Settings are stored in ESP32 NVS and loaded at startup:
 The active device table, RSSI samples, timestamps, packet counters, trends,
 distance estimates, and risk scores are rebuilt from new observations after
 restart. SSID and device role guesses are not persistent user labels. The
-runtime table holds up to 32 MACs; entries unseen for five minutes expire,
+runtime table holds up to 64 MACs; entries unseen for five minutes expire,
 and table pressure can evict a lower-activity UNKNOWN entry.
 
 Configuration commands are entered in the **PlatformIO serial monitor** at
@@ -361,17 +357,12 @@ verification is implied by a successful build or host test.
 |---|---|
 | No USB port is listed | Run `make ports`; check that the cable supports data, then select the reported ESP32 port explicitly with `PORT=...`. On Linux, check serial-device group permissions. |
 | Terminal cannot open the port or receives no data | Close PlatformIO monitor or any other serial program using that port. Confirm the firmware is uploaded, then run `make simulator PORT=<reported-port>`. |
-| OLED stays on `Scanning...` | Check serial startup output for sniffer initialization failure or scanner fallback. `Scanning...` means no trackable entry is currently in the table; it is not proof that no Wi-Fi transmissions exist. |
+| OLED stays on `INITIAL WIFI SCAN` beyond 15 seconds | Check serial startup output for sniffer initialization failure or scanner fallback. After the initial scan, `Scanning...` means no trackable entry is currently in the table; it is not proof that no Wi-Fi transmissions exist. |
 | Device count changes in scan fallback | This mode reports scan-discoverable networks, mainly access points, rather than the individual client/frame observations collected by promiscuous mode. |
 | MARK reports `Save failed` or KNOWN is lost after reboot | Check the serial output for `NVS unavailable`; verify the board is running the current firmware and retry MARK. |
 
 ## Known limitations
 
-- The filtered OLED list is not currently rendered from the filtered device
-  sequence. In UNKNOWN/KNOWN mode its rows and selection marker can differ
-  from the MAC selected by navigation; physical MARK acts on the selected MAC,
-  which may not be the row under `>`. The terminal resolves rows using the
-  firmware-reported selected MAC and is the safer option for filtered marking.
 - When a selected MAC expires, the loop synchronizes navigation to a fallback
   item before processing debounced physical button events. If MARK is accepted
   in that same loop iteration, the fallback MAC may be marked; check the
