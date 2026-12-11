@@ -20,9 +20,18 @@ bool WiFiSniffer::begin() {
         Serial.println("Unable to start WiFi station mode");
         return false;
     }
+    WiFi.disconnect();
     if (!WiFi.setSleep(false)) {
         Serial.println("Unable to disable WiFi sleep");
         return false;
+    }
+
+    const esp_err_t protocolResult = esp_wifi_set_protocol(
+        WIFI_IF_STA,
+        WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
+    if (protocolResult != ESP_OK) {
+        Serial.printf("Unable to configure WiFi protocol (%d)\n",
+                      protocolResult);
     }
 
     wifi_promiscuous_filter_t filter{};
@@ -135,34 +144,18 @@ void WiFiSniffer::handlePacket(
     pending.rssi = packet.rx_ctrl.rssi;
     pending.channel = packet.rx_ctrl.channel;
 
+    if (!extractFrameDeviceMac(frame, length, pending.mac)) {
+        return;
+    }
+
     if (packetType == WIFI_PKT_MGMT && frameType == 0) {
-        if (length < 16) {
-            return;
-        }
         pending.frameType = FRAME_MANAGEMENT;
-        std::memcpy(pending.mac, frame + 10, sizeof(pending.mac));
         pending.hasSSID = extractManagementSsid(
             frame, length, pending.ssid, sizeof(pending.ssid));
     } else if (packetType == WIFI_PKT_DATA && frameType == 2) {
-        if (length < 24) {
-            return;
-        }
         pending.frameType = FRAME_DATA;
-        const bool toDs = (frameControl & 0x0100) != 0;
-        const bool fromDs = (frameControl & 0x0200) != 0;
-        if (toDs && fromDs && length >= 30) {
-            std::memcpy(pending.mac, frame + 24, sizeof(pending.mac));
-        } else {
-            std::memcpy(pending.mac, frame + 10, sizeof(pending.mac));
-        }
     } else if (packetType == WIFI_PKT_CTRL && frameType == 1) {
-        if ((subtype < 8 || subtype == 10 || subtype == 12 ||
-             subtype == 13) ||
-            length < 16) {
-            return;
-        }
         pending.frameType = FRAME_CONTROL;
-        std::memcpy(pending.mac, frame + 10, sizeof(pending.mac));
     } else {
         return;
     }

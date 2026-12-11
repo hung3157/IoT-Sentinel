@@ -417,6 +417,48 @@ void testManagementSsidParsing() {
     TEST_ASSERT_EQUAL_UINT32(32, std::strlen(ssid));
 }
 
+void testFrameDeviceMacParsing() {
+    uint8_t mac[6] = {};
+
+    uint8_t management[16] = {};
+    management[0] = 0x00;
+    management[10] = 0x02;
+    management[15] = 0x01;
+    TEST_ASSERT_TRUE(extractFrameDeviceMac(
+        management, sizeof(management), mac));
+    TEST_ASSERT_EQUAL_UINT8(0x02, mac[0]);
+    TEST_ASSERT_EQUAL_UINT8(0x01, mac[5]);
+
+    uint8_t dataToDs[24] = {};
+    dataToDs[0] = 0x08;
+    dataToDs[1] = 0x01;
+    dataToDs[10] = 0x02;
+    dataToDs[15] = 0x02;
+    TEST_ASSERT_TRUE(extractFrameDeviceMac(
+        dataToDs, sizeof(dataToDs), mac));
+    TEST_ASSERT_EQUAL_UINT8(0x02, mac[0]);
+    TEST_ASSERT_EQUAL_UINT8(0x02, mac[5]);
+
+    uint8_t dataWds[30] = {};
+    dataWds[0] = 0x08;
+    dataWds[1] = 0x03;
+    dataWds[24] = 0x02;
+    dataWds[29] = 0x03;
+    TEST_ASSERT_TRUE(extractFrameDeviceMac(
+        dataWds, sizeof(dataWds), mac));
+    TEST_ASSERT_EQUAL_UINT8(0x02, mac[0]);
+    TEST_ASSERT_EQUAL_UINT8(0x03, mac[5]);
+
+    uint8_t controlRts[16] = {};
+    controlRts[0] = 0xB4;
+    controlRts[10] = 0x02;
+    controlRts[15] = 0x04;
+    TEST_ASSERT_TRUE(extractFrameDeviceMac(
+        controlRts, sizeof(controlRts), mac));
+    TEST_ASSERT_EQUAL_UINT8(0x02, mac[0]);
+    TEST_ASSERT_EQUAL_UINT8(0x04, mac[5]);
+}
+
 }
 
 void setUp() {}
@@ -436,5 +478,6 @@ int main() {
     RUN_TEST(testKnownFilterMarking);
     RUN_TEST(testDeviceNavigationExpiryAndSaveFailure);
     RUN_TEST(testManagementSsidParsing);
+    RUN_TEST(testFrameDeviceMacParsing);
     return UNITY_END();
 }
