@@ -84,6 +84,10 @@ make simulator PORT=/dev/ttyUSB0
 devices are connected. The terminal runs until `q` is entered. Its commands
 and the firmware commands carried over serial are documented under
 [Controls and display](#controls-and-display).
+The terminal clears DTR and RTS after opening the port to avoid triggering
+ESP32 auto-reset on adapters that use those control lines. If the board
+disappears from `/dev`, reconnect the USB cable and run `make ports` again
+rather than assuming the terminal deleted the firmware or the serial device.
 
 ## Hardware and wiring
 

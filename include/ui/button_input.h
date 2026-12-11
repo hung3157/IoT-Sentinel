@@ -25,12 +25,12 @@ public:
 private:
     struct ButtonState {
         uint8_t pin;
-        bool stableState;
-        bool lastReading;
-        unsigned long changedAt;
+        unsigned long lastPressedAt;
+        bool hasPressed;
     };
 
-    bool updateButton(ButtonState& button, unsigned long now);
+    bool updateButton(ButtonState& button, bool pending,
+                      unsigned long now);
 
     ButtonState next_;
     ButtonState mode_;

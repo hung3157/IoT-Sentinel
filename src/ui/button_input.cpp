@@ -1,13 +1,43 @@
 #include "ui/button_input.h"
 
+namespace {
+
+volatile bool nextPressPending = false;
+volatile bool modePressPending = false;
+volatile bool prevPressPending = false;
+volatile bool markPressPending = false;
+volatile bool filterPressPending = false;
+
+void IRAM_ATTR onNextFalling() {
+    nextPressPending = true;
+}
+
+void IRAM_ATTR onModeFalling() {
+    modePressPending = true;
+}
+
+void IRAM_ATTR onPrevFalling() {
+    prevPressPending = true;
+}
+
+void IRAM_ATTR onMarkFalling() {
+    markPressPending = true;
+}
+
+void IRAM_ATTR onFilterFalling() {
+    filterPressPending = true;
+}
+
+}
+
 ButtonInput::ButtonInput(uint8_t nextPin, uint8_t modePin,
                          uint8_t prevPin, uint8_t markPin, uint8_t filterPin,
                          unsigned long debounceMs)
-    : next_{nextPin, HIGH, HIGH, 0},
-      mode_{modePin, HIGH, HIGH, 0},
-      prev_{prevPin, HIGH, HIGH, 0},
-      mark_{markPin, HIGH, HIGH, 0},
-      filter_{filterPin, HIGH, HIGH, 0},
+    : next_{nextPin, 0, false},
+      mode_{modePin, 0, false},
+      prev_{prevPin, 0, false},
+      mark_{markPin, 0, false},
+      filter_{filterPin, 0, false},
       debounceMs_(debounceMs) {}
 
 void ButtonInput::begin() {
@@ -16,39 +46,59 @@ void ButtonInput::begin() {
     pinMode(prev_.pin, INPUT_PULLUP);
     pinMode(mark_.pin, INPUT_PULLUP);
     pinMode(filter_.pin, INPUT_PULLUP);
-    next_.stableState = digitalRead(next_.pin);
-    next_.lastReading = next_.stableState;
-    mode_.stableState = digitalRead(mode_.pin);
-    mode_.lastReading = mode_.stableState;
-    prev_.stableState = digitalRead(prev_.pin);
-    prev_.lastReading = prev_.stableState;
-    mark_.stableState = digitalRead(mark_.pin);
-    mark_.lastReading = mark_.stableState;
-    filter_.stableState = digitalRead(filter_.pin);
-    filter_.lastReading = filter_.stableState;
+
+    noInterrupts();
+    nextPressPending = false;
+    modePressPending = false;
+    prevPressPending = false;
+    markPressPending = false;
+    filterPressPending = false;
+    interrupts();
+
+    attachInterrupt(digitalPinToInterrupt(next_.pin),
+                    onNextFalling, FALLING);
+    attachInterrupt(digitalPinToInterrupt(mode_.pin),
+                    onModeFalling, FALLING);
+    attachInterrupt(digitalPinToInterrupt(prev_.pin),
+                    onPrevFalling, FALLING);
+    attachInterrupt(digitalPinToInterrupt(mark_.pin),
+                    onMarkFalling, FALLING);
+    attachInterrupt(digitalPinToInterrupt(filter_.pin),
+                    onFilterFalling, FALLING);
 }
 
 ButtonEvents ButtonInput::update(unsigned long now) {
+    noInterrupts();
+    const bool nextPending = nextPressPending;
+    const bool modePending = modePressPending;
+    const bool prevPending = prevPressPending;
+    const bool markPending = markPressPending;
+    const bool filterPending = filterPressPending;
+    nextPressPending = false;
+    modePressPending = false;
+    prevPressPending = false;
+    markPressPending = false;
+    filterPressPending = false;
+    interrupts();
+
     ButtonEvents events{};
-    events.nextPressed = updateButton(next_, now);
-    events.modePressed = updateButton(mode_, now);
-    events.prevPressed = updateButton(prev_, now);
-    events.markPressed = updateButton(mark_, now);
-    events.filterPressed = updateButton(filter_, now);
+    events.nextPressed = updateButton(next_, nextPending, now);
+    events.modePressed = updateButton(mode_, modePending, now);
+    events.prevPressed = updateButton(prev_, prevPending, now);
+    events.markPressed = updateButton(mark_, markPending, now);
+    events.filterPressed = updateButton(filter_, filterPending, now);
     return events;
 }
 
-bool ButtonInput::updateButton(ButtonState& button, unsigned long now) {
-    const bool reading = digitalRead(button.pin);
-    if (reading != button.lastReading) {
-        button.lastReading = reading;
-        button.changedAt = now;
+bool ButtonInput::updateButton(ButtonState& button, bool pending,
+                               unsigned long now) {
+    if (!pending ||
+        (button.hasPressed &&
+         now - button.lastPressedAt < debounceMs_)) {
+        return false;
     }
 
-    if (reading != button.stableState &&
-        (now - button.changedAt) >= debounceMs_) {
-        button.stableState = reading;
-        return button.stableState == LOW;
-    }
-    return false;
+    button.lastPressedAt = now;
+    button.hasPressed = true;
+    return true;
 }

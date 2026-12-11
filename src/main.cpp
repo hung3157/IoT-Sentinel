@@ -27,9 +27,14 @@ OledUi oledUi(SentinelConfig::kOledSdaPin, SentinelConfig::kOledSclPin,
 static DeviceNavigator navigator;
 static bool snifferRunning = false;
 static bool scannerRunning = false;
+static unsigned long initialScanStartedMs = 0;
+static bool initialScanComplete = false;
 static unsigned long lastStatusReportMs = 0;
 static unsigned long lastSimulatorReportMs = 0;
 static unsigned long lastDeviceExpireMs = 0;
+static unsigned long lastAlertLedToggleMs = 0;
+static bool alertLedBlinkActive = false;
+static bool alertLedOn = false;
 static RiskEngine riskEngine;
 static AlertController alertController;
 static PersistentSettings persistentSettings;
@@ -328,7 +333,7 @@ static void readWifi() {
     }
 }
 
-static void updateButtons(unsigned long now) {
+static bool updateButtons(unsigned long now) {
     const ButtonEvents events = buttons.update(now);
 
     if (events.nextPressed) {
@@ -361,6 +366,8 @@ static void updateButtons(unsigned long now) {
     if (events.filterPressed) {
         navigator.cycleFilter(deviceManager);
     }
+    return events.nextPressed || events.modePressed || events.prevPressed ||
+           events.markPressed || events.filterPressed;
 }
 
 static void updateAlert(unsigned long now) {
@@ -376,10 +383,28 @@ static void updateAlert(unsigned long now) {
     }
 
     const bool alertActive = alertController.update(highRiskFound, now);
-    if (persistentSettings.settings().ledEnabled && alertActive) {
-        digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
-    } else {
+    if (!persistentSettings.settings().ledEnabled ||
+        !alertActive || !highRiskFound) {
         digitalWrite(SentinelConfig::kAlertLedPin, LOW);
+        alertLedBlinkActive = false;
+        alertLedOn = false;
+        return;
+    }
+
+    if (!alertLedBlinkActive) {
+        alertLedBlinkActive = true;
+        alertLedOn = true;
+        lastAlertLedToggleMs = now;
+        digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
+        return;
+    }
+
+    if (now - lastAlertLedToggleMs >=
+        SentinelConfig::kAlertLedBlinkMs) {
+        alertLedOn = !alertLedOn;
+        lastAlertLedToggleMs = now;
+        digitalWrite(SentinelConfig::kAlertLedPin,
+                      alertLedOn ? HIGH : LOW);
     }
 }
 
@@ -428,17 +453,27 @@ void setup() {
     startWifi();
     buttons.begin();
     pinMode(SentinelConfig::kAlertLedPin, OUTPUT);
+    digitalWrite(SentinelConfig::kAlertLedPin, LOW);
     if (!oledUi.begin()) {
         Serial.println("OLED initialization failed; continuing without display");
     }
+    initialScanStartedMs = millis();
     Serial.println("\n**** IoT Sentinel started ****\n");
 }
 
 void loop() {
+    const bool buttonPressed = updateButtons(millis());
     readSimulatorCommands();
     readWifi();
 
     const unsigned long now = millis();
+    bool initialScanJustCompleted = false;
+    if (!initialScanComplete &&
+        now - initialScanStartedMs >=
+            SentinelConfig::kInitialDiscoveryPeriodMs) {
+        initialScanComplete = true;
+        initialScanJustCompleted = true;
+    }
     navigator.sync(deviceManager);
     if (now - lastDeviceExpireMs >=
         SentinelConfig::kDeviceExpireIntervalMs) {
@@ -452,12 +487,13 @@ void loop() {
         }
         lastDeviceExpireMs = now;
     }
-    updateButtons(now);
     updateAlert(now);
     oledUi.update(deviceManager, selectedFilteredIndex(),
                   navigator.detailMode(), now, navigator.filter(),
                   navigator.matchedCount(deviceManager),
-                  selectedTableIndex());
+                  selectedTableIndex(),
+                  buttonPressed || initialScanJustCompleted,
+                  !initialScanComplete);
     sendSimulatorData(now);
     printStatus(now);
 }

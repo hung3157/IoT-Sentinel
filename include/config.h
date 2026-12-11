@@ -16,8 +16,9 @@ constexpr uint8_t kPrevButtonPin = 26;
 constexpr uint8_t kMarkButtonPin = 27;
 constexpr uint8_t kFilterButtonPin = 18;
 constexpr uint8_t kAlertLedPin = 25;
-constexpr unsigned long kButtonDebounceMs = 35;
-constexpr unsigned long kOledRefreshIntervalMs = 250;
+constexpr unsigned long kButtonDebounceMs = 20;
+constexpr unsigned long kOledRefreshIntervalMs = 1000;
+constexpr unsigned long kInitialDiscoveryPeriodMs = 10000;
 
 constexpr uint8_t kFirstWifiChannel = 1;
 constexpr uint8_t kLastWifiChannel = 13;
@@ -51,5 +52,6 @@ constexpr unsigned int kRiskHighMaxScore = 60;
 constexpr unsigned long kAlertActivationMs = 3000;
 constexpr unsigned long kAlertClearMs = 5000;
 constexpr unsigned long kAlertQuietPeriodMs = 60000;
+constexpr unsigned long kAlertLedBlinkMs = 500;
 
 }

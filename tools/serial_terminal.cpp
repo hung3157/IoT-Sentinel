@@ -6,6 +6,7 @@
 #include <ctime>
 #include <fstream>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -447,7 +448,7 @@ static bool configureSerial(int serialFd) {
                          IGNCR | ICRNL | IXON);
     options.c_oflag &= ~OPOST;
     options.c_lflag &= ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
-    options.c_cflag &= ~(CSIZE | PARENB);
+    options.c_cflag &= ~(CSIZE | PARENB | HUPCL);
     options.c_cflag |= CS8 | CLOCAL | CREAD;
     options.c_cc[VMIN] = 0;
     options.c_cc[VTIME] = 0;
@@ -456,6 +457,13 @@ static bool configureSerial(int serialFd) {
         tcsetattr(serialFd, TCSANOW, &options) != 0) {
         return false;
     }
+#if defined(TIOCM_DTR) && defined(TIOCM_RTS)
+    int modemStatus = 0;
+    if (ioctl(serialFd, TIOCMGET, &modemStatus) == 0) {
+        modemStatus &= ~(TIOCM_DTR | TIOCM_RTS);
+        ioctl(serialFd, TIOCMSET, &modemStatus);
+    }
+#endif
     tcflush(serialFd, TCIFLUSH);
     return true;
 }

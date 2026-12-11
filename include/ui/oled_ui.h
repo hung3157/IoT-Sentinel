@@ -15,17 +15,19 @@ public:
                 bool detailMode, unsigned long now,
                 DeviceFilter filter = DEVICE_FILTER_ALL,
                 size_t matchedCount = 0,
-                size_t detailIndex = 0);
+                size_t detailIndex = 0,
+                bool forceRender = false,
+                bool showInitialScan = false);
     void showNotice(const char* notice, unsigned long now,
                     unsigned long durationMs = 1800);
 
 private:
+    void renderInitialScan(size_t deviceCount);
     void renderList(const DeviceManager& devices, size_t selectedIndex,
                     DeviceFilter filter, size_t matchedCount);
     void renderDetail(const Device& device, unsigned long now);
     static const char* riskLabel(RiskLevel level);
     static const char* trendLabel(RssiTrend trend);
-    static const char* riskReasonLabel(uint32_t reasons);
 
     Adafruit_SSD1306 display_;
     uint8_t sdaPin_;
