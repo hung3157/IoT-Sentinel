@@ -22,8 +22,7 @@ bool WiFiSniffer::begin() {
     }
     WiFi.disconnect();
     if (!WiFi.setSleep(false)) {
-        Serial.println("Unable to disable WiFi sleep");
-        return false;
+        Serial.println("Unable to disable WiFi sleep; continuing in sniffer mode");
     }
 
     const esp_err_t protocolResult = esp_wifi_set_protocol(

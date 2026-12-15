@@ -58,8 +58,9 @@ On startup, the serial output should include:
 **** IoT Sentinel started ****
 ```
 
-The default build first prints `Starting passive WiFi sniffer...`. If sniffer
-initialization fails, it reports `Sniffer failed; trying WiFi scanner instead`
+The default build first prints `Starting passive WiFi sniffer...` and retries
+initialization up to three times, restarting Wi-Fi between attempts. If all
+attempts fail, it reports `Sniffer failed after retries; trying WiFi scanner`
 and then `Using periodic WiFi scan` if the fallback starts. The OLED shows
 `INITIAL WIFI SCAN` for 15 seconds while it collects devices. After that, the
 device list shows `Scanning...` if no trackable source has been observed.
@@ -177,13 +178,14 @@ record regardless of the visible filter.
 
 The default `esp32dev` profile uses promiscuous reception for management,
 data, and selected control-frame metadata. It hops channels 1–13, dwelling
-500 ms per channel. The initial OLED discovery screen remains visible for
-15 seconds. The sniffer uses a 256-observation callback queue and tracks up to
-64 MAC addresses at a time. **Channel hopping** means switching the receiver
-between Wi-Fi channels in sequence; packets on other channels are not heard
-during a dwell. The callback copies metadata into a bounded queue and the main
-loop processes it later. The firmware does not decode payloads or collect
-credentials.
+500 ms per channel. At startup it retries sniffer initialization up to three
+times and retries channel-hopper setup before continuing on the first channel.
+The initial OLED discovery screen remains visible for 15 seconds. The sniffer
+uses a 256-observation callback queue and tracks up to 64 MAC addresses at a
+time. **Channel hopping** means switching the receiver between Wi-Fi channels
+in sequence; packets on other channels are not heard during a dwell. The
+callback copies metadata into a bounded queue and the main loop processes it
+later. The firmware does not decode payloads or collect credentials.
 
 The `esp32dev-scan` profile uses asynchronous `WiFi.scanNetworks()` scans,
 scheduled every five seconds. This is a network scan rather than a view of

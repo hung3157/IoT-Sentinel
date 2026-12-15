@@ -19,6 +19,7 @@ constexpr uint8_t kAlertLedPin = 25;
 constexpr unsigned long kButtonDebounceMs = 20;
 constexpr unsigned long kOledRefreshIntervalMs = 1000;
 constexpr unsigned long kInitialDiscoveryPeriodMs = 15000;
+constexpr unsigned long kStartupLedBlinkMs = 300;
 
 constexpr uint8_t kFirstWifiChannel = 1;
 constexpr uint8_t kLastWifiChannel = 13;

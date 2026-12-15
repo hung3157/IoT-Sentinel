@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <WiFi.h>
 #include <cstring>
 
 #include "ui/button_input.h"
@@ -40,16 +41,45 @@ static AlertController alertController;
 static PersistentSettings persistentSettings;
 static char simulatorCommand[64];
 static size_t simulatorCommandLength = 0;
+static constexpr uint8_t kWifiStartAttempts = 3;
 
 static void startWifi() {
 #if IOT_SENTINEL_USE_SNIFFER
     Serial.println("Starting passive WiFi sniffer...");
-    snifferRunning = wifiSniffer.begin();
-    if (snifferRunning && !channelHopper.begin(millis())) {
-        Serial.println("Channel hopping unavailable; staying on one channel");
+    for (uint8_t attempt = 1; attempt <= kWifiStartAttempts; ++attempt) {
+        snifferRunning = wifiSniffer.begin();
+        if (snifferRunning) {
+            Serial.printf("Passive WiFi sniffer started (attempt %u)\n",
+                          (unsigned)attempt);
+            break;
+        }
+
+        if (attempt < kWifiStartAttempts) {
+            Serial.printf("Sniffer start attempt %u failed; restarting WiFi\n",
+                          (unsigned)attempt);
+            if (!WiFi.mode(WIFI_OFF)) {
+                Serial.println("Unable to stop WiFi before retry");
+            }
+            delay(250);
+        }
     }
+
     if (!snifferRunning) {
-        Serial.println("Sniffer failed; trying WiFi scanner instead");
+        Serial.println("Sniffer failed after retries; trying WiFi scanner");
+    } else {
+        bool hoppingStarted = false;
+        for (uint8_t attempt = 0; attempt < kWifiStartAttempts; ++attempt) {
+            if (channelHopper.begin(millis())) {
+                hoppingStarted = true;
+                break;
+            }
+            if (attempt + 1 < kWifiStartAttempts) {
+                delay(100);
+            }
+        }
+        if (!hoppingStarted) {
+            Serial.println("Channel hopping unavailable; staying on one channel");
+        }
     }
 #endif
 
@@ -322,8 +352,9 @@ static void readWifi() {
         channelHopper.update(millis());
 
         RadioObservation observation;
-        int count = 0;
-        while (count < 64 && wifiSniffer.popObservation(observation)) {
+        size_t count = 0;
+        while (count < WiFiSniffer::kQueueCapacity &&
+               wifiSniffer.popObservation(observation)) {
             deviceManager.update(observation);
             count++;
         }
@@ -423,9 +454,9 @@ static void updateAlert(unsigned long now, bool initialScan) {
 static void indicateStartup() {
     for (uint8_t blink = 0; blink < 3; ++blink) {
         digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
-        delay(120);
+        delay(SentinelConfig::kStartupLedBlinkMs);
         digitalWrite(SentinelConfig::kAlertLedPin, LOW);
-        delay(120);
+        delay(SentinelConfig::kStartupLedBlinkMs);
     }
 }
 
@@ -476,6 +507,7 @@ void setup() {
         persistentSettings.settings().alertQuietPeriodMs);
 
     startWifi();
+    digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
     buttons.begin();
     if (!oledUi.begin()) {
         Serial.println("OLED initialization failed; continuing without display");

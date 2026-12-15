@@ -17,8 +17,11 @@ The OLED address defaults to `0x3C`. These are firmware defaults; verify the
 specific development board and wiring before powering the circuit. Buttons
 are active-low and use the ESP32 internal `INPUT_PULLUP`. GPIO 25 is used for
 the external alert LED instead of the GPIO 2 strapping/onboard LED pin. The
-external LED flashes three times during startup, stays on during the initial
-15-second device scan, then indicates active alerts.
+external LED flashes three times (300 ms per state) during startup, stays on
+during the initial 15-second device scan, then indicates active alerts. For
+the firmware's active-high output, connect GPIO 25 through a current-limiting
+resistor to the LED's anode (long leg), and connect its cathode (short leg) to
+GND.
 
 For five-button operation, connect one lead of each button to the listed GPIO
 and the other lead to GND:
