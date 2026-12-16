@@ -5,6 +5,7 @@ CXX ?= g++
 ENV ?= esp32dev
 PORT ?=
 SIMULATOR := .build/simulator
+NATIVE_SIMULATOR := .build/native_simulator
 
 USB_PORTS := $(wildcard /dev/ttyUSB* /dev/ttyACM*)
 SERIAL_PORT = $(if $(strip $(PORT)),$(PORT),$(if $(filter 1,$(words $(USB_PORTS))),$(firstword $(USB_PORTS)),))
@@ -12,7 +13,7 @@ UPLOAD_PORT = $(if $(strip $(SERIAL_PORT)),--upload-port $(SERIAL_PORT),)
 MONITOR_PORT = $(if $(strip $(SERIAL_PORT)),--port $(SERIAL_PORT),)
 SIMULATOR_PORT = $(SERIAL_PORT)
 
-.PHONY: help build upload monitor run debug size test simulator check ports clean serial-port-check
+.PHONY: help build upload monitor run debug size test simulator simulate check ports clean serial-port-check
 
 help:
 	@printf '%s\n' \
@@ -25,6 +26,7 @@ help:
 	  '  make size           Show firmware memory usage' \
 	  '  make test           Build and run host-side logic tests' \
 	  '  make simulator      Show live ESP32 data in the terminal' \
+	  '  make simulate       Run the OLED and feature simulation without ESP32' \
 	  '  make check          Run tests and build firmware for ENV' \
 	  '  make ports          List serial ports' \
 	  '  make clean          Remove PlatformIO and local build artifacts' \
@@ -69,6 +71,29 @@ else
 	./$(SIMULATOR) $(SIMULATOR_PORT)
 endif
 
+$(NATIVE_SIMULATOR): tools/native_simulator.cpp \
+  src/tracking/device_manager.cpp \
+  src/tracking/device_navigator.cpp \
+  src/tracking/distance_estimator.cpp \
+  src/tracking/rssi_filter.cpp \
+  src/wifi/radio_observation.cpp \
+  src/alert/risk_engine.cpp \
+  src/alert/alert_controller.cpp
+	mkdir -p .build
+	$(CXX) -std=c++11 -Wall -Wextra -Werror -Iinclude \
+	  tools/native_simulator.cpp \
+	  src/tracking/device_manager.cpp \
+	  src/tracking/device_navigator.cpp \
+	  src/tracking/distance_estimator.cpp \
+	  src/tracking/rssi_filter.cpp \
+	  src/wifi/radio_observation.cpp \
+	  src/alert/risk_engine.cpp \
+	  src/alert/alert_controller.cpp \
+	  -o $(NATIVE_SIMULATOR)
+
+simulate: $(NATIVE_SIMULATOR)
+	./$(NATIVE_SIMULATOR)
+
 serial-port-check:
 ifeq ($(strip $(PORT)),)
 ifneq ($(strip $(USB_PORTS)),)
@@ -80,7 +105,7 @@ endif
 endif
 endif
 
-check: test $(SIMULATOR)
+check: test $(SIMULATOR) $(NATIVE_SIMULATOR)
 	$(PIO) run -e $(ENV)
 
 ports:

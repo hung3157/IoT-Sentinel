@@ -19,3 +19,13 @@ pio test -e native
 They cover RSSI filtering, distance estimation, device tracking and eviction,
 activity-window rollover, risk timestamp ordering, and safe SSID information
 element parsing.
+
+The host-side RSSI collector parser tests use Python's standard `unittest`
+library and do not require an ESP32 or pyserial:
+
+```sh
+python -m unittest discover -s test -p 'test_collect_rssi.py'
+```
+
+They verify the firmware `@DEVICE` field mapping, MAC normalization, and that
+repeated `SEEN` values are not accepted as new samples.

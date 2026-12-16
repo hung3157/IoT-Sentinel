@@ -1355,27 +1355,39 @@ Firmware đã tích hợp các đầu việc phần mềm đến hết Phase 5:
 - [x] Host tests cho RSSI filter, distance estimator, device tracking,
   timestamp guard, activity-window rollover, eviction và SSID IE parser
   (`pio test -e native`).
+- [x] Python tests cho parser Serial và loại bỏ bản tin lặp theo `SEEN`
+  (`python -m unittest discover -s test -p 'test_collect_rssi.py'`).
 
-## Kiểm thử cần phần cứng / dữ liệu thực nghiệm
+## Kiểm thử phần cứng / dữ liệu thực nghiệm
 
-- [ ] Nạp và chạy firmware trên ESP32; xác minh OLED, nút, LED, promiscuous
-  callback và channel hopping với wiring thực tế.
-- [ ] Đo RSSI ở các khoảng cách đề xuất và hiệu chuẩn `RSSI_1m` cùng hệ số
-  suy hao môi trường.
-- [ ] Thu dataset và đối chiếu RSSI trend, activity thresholds, risk score.
+- [x] Theo báo cáo cuối, nhóm đã nạp firmware lên nguyên mẫu breadboard và
+  xác nhận 11/11 hạng mục chức năng trên mạch thật.
+- [x] Thu bộ dữ liệu 40 mẫu RSSI trong phòng kín, tại 1–5 m với iPhone 11
+  Personal Hotspot; đã phân tích ngoại tuyến và giữ lại các mốc 2 m, 4 m để
+  đánh giá.
+- [ ] Xác minh bộ tham số hiệu chuẩn ngoại tuyến `A = -45.375 dBm`,
+  `n = 1.6876` đã được ghi và đọc lại từ NVS trên firmware chạy thật.
+- [ ] Lặp lại phép đo trong nhiều phiên độc lập; ghi đồng bộ timestamp,
+  BSSID, channel, RSSI thô và RSSI đã lọc để đánh giá độ lặp lại và Moving
+  Average.
+- [ ] Đo lại sau khi hoàn thiện vỏ và kiểm tra ảnh hưởng của hướng anten.
 
-Các mục cuối yêu cầu board, linh kiện, mạch và phép đo vật lý; chúng không
-được đánh dấu hoàn thành chỉ dựa trên build hoặc mô phỏng phần mềm. Xem
-`docs/hardware.md` trước khi lắp mạch. Khoảng cách RSSI và risk score chỉ là
-ước lượng heuristic, không phải kết luận chắc chắn về thiết bị hay nguy cơ.
+Các mục đã đánh dấu hoàn thành là trạng thái được báo cáo bởi nhóm, không phải
+kết quả tự động tái xác minh bởi build hoặc test của repository. Phân tích
+RSSI là ngoại tuyến; chưa có xác nhận tham số mới đã được lưu vào NVS. Xem
+`docs/hardware.md` để biết thống kê, giới hạn dữ liệu và hướng đo tiếp theo.
+Khoảng cách RSSI và risk score vẫn là ước lượng heuristic.
 
 ## Cấu hình firmware và hiệu chuẩn RSSI
 
-Các chân phần cứng, channel 1–13, dwell time 250 ms, giới hạn 32 thiết bị,
-timeout, cửa sổ RSSI và các ngưỡng Risk Engine được tập trung trong
-`include/config.h`. Nút NEXT/MODE lần lượt dùng GPIO 32/33 (active-low,
-`INPUT_PULLUP`); Alert LED dùng GPIO 25. `DeviceManager::expire()` được gọi
-định kỳ từ `loop()`, không chạy trên từng observation.
+Các chân phần cứng, channel 1–13 và dwell time 500 ms được cấu hình trong
+`include/config.h`; một vòng kênh danh định mất 6,5 giây. Bảng theo dõi giữ
+tối đa 64 MAC; scanner giữ tối đa 32 quan sát mỗi lần quét, NVS lưu tối đa 32
+MAC KNOWN, và sniffer có hàng đợi 256 quan sát. Timeout, cửa sổ RSSI và các
+ngưỡng Risk Engine cũng được cấu hình tại đây. Nút NEXT/MODE lần lượt dùng
+GPIO 32/33 (active-low, `INPUT_PULLUP`); Alert LED dùng GPIO 25.
+`DeviceManager::expire()` được gọi định kỳ từ `loop()`, không chạy trên từng
+observation.
 
 Giá trị mặc định `RSSI_1m = -50 dBm` và `n = 2.0` chỉ là giá trị khởi tạo,
 không phải kết quả đo. Quy trình trên mạch thật:
@@ -1395,9 +1407,9 @@ xác thực và không kết luận thiết bị là camera/microphone ẩn.
 
 Phạm vi triển khai hiện tại dừng ở Phase 5. Phase 6 chưa được thực hiện.
 
-## Trạng thái tại thời điểm khởi tạo roadmap (lưu trữ)
+## Checklist lịch sử tại thời điểm khởi tạo roadmap (đã lưu trữ)
 
-Hiện tại nhóm đang ở:
+Tại thời điểm khởi tạo roadmap, nhóm bắt đầu ở:
 
 ~~~text
 PHASE 1
@@ -1429,4 +1441,5 @@ Prototype thu thập dữ liệu Wi-Fi
 [ ] Chuẩn bị thí nghiệm hiệu chuẩn RSSI
 ~~~
 
-> Chỉ chuyển sang **Phase 2** sau khi **Phase 1 hoạt động ổn định**.
+> Checklist trên chỉ là ghi chép lịch sử của bản roadmap ban đầu; trạng thái
+> hiện tại và các hạng mục còn mở được ghi ở mục 11 phía trên.

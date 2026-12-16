@@ -20,6 +20,7 @@ filter.
 - [How it works](#how-it-works)
 - [Risk scoring and alerts](#risk-scoring-and-alerts)
 - [Calibration and persistent settings](#calibration-and-persistent-settings)
+  - [Reported RSSI experiment](#reported-rssi-experiment)
 - [Project layout](#project-layout)
 - [Build, tests and troubleshooting](#build-tests-and-troubleshooting)
 - [Known limitations](#known-limitations)
@@ -90,6 +91,54 @@ ESP32 auto-reset on adapters that use those control lines. If the board
 disappears from `/dev`, reconnect the USB cable and run `make ports` again
 rather than assuming the terminal deleted the firmware or the serial device.
 
+### Collect RSSI samples for an experiment
+
+`tools/collect_rssi.py` collects eight raw RSSI samples at each of 1 m through
+5 m and writes them to `rssi_measured.csv` in the current directory. Install
+Python 3 and pyserial first:
+
+```sh
+# Windows
+py -m pip install pyserial
+py tools\collect_rssi.py --port COM3 --mac AA:BB:CC:DD:EE:FF
+
+# Linux
+python3 -m pip install pyserial
+python3 tools/collect_rssi.py --port /dev/ttyUSB0 --mac AA:BB:CC:DD:EE:FF
+```
+
+Replace the port and MAC/BSSID with the values for your laptop and iPhone
+hotspot. Omit `--port` to choose from detected serial ports and omit `--mac`
+to enter the hotspot BSSID when prompted. The ESP32 DevKit V1 supports 2.4 GHz
+Wi-Fi, so ensure the hotspot is advertising on 2.4 GHz. The `--mac` value
+must identify the hotspot as observed by the ESP32. The iPhone's **Wi-Fi
+Address** in Settings is its Wi-Fi interface MAC; do not assume it is the
+hotspot BSSID. Verify the MAC against the hotspot SSID in the firmware's
+`@DEVICE` serial record. Close the serial monitor and other programs using the
+ESP32 port before starting. At each prompt, place the ESP32 at the requested
+distance and press Enter; the script waits three seconds before collecting.
+It reads the raw RSSI field and `SEEN` counter from periodic `@DEVICE` records,
+and only saves when `SEEN` increases, avoiding repeated status snapshots. If
+no new observation arrives, it offers to keep waiting or retry the current
+sample. Each accepted sample is flushed to the CSV immediately; the file
+contains only `distance_m,rssi_dbm` and sample rows. If the output file already
+exists, the program asks before overwriting it.
+
+### Run the host-only OLED and feature simulation
+
+To preview the OLED screens and exercise list navigation, filtering, marking,
+RSSI trends, risk scoring, and simulated alert timing without an ESP32, run:
+
+```sh
+make simulate
+```
+
+The sample devices and radio observations are fictional. Enter `h` in the
+simulator for commands: `s` advances simulated time by one second, `a`
+finishes the initial discovery period, `n`/`p` navigate, `m`/`l` open or close
+details, `k` toggles KNOWN, and `f` cycles the filter. `q` exits. This is
+separate from `make simulator`, which connects to a physical board over USB.
+
 ## Hardware and wiring
 
 Use an ESP32 DevKit V1 / ESP-WROOM-32, an SSD1306 128×64 I2C OLED, five
@@ -108,6 +157,19 @@ peripherals.
 | MARK button | GPIO 27 to GND | Active-low, `INPUT_PULLUP` |
 | FILTER button | GPIO 18 to GND | Active-low, `INPUT_PULLUP` |
 | Alert LED | GPIO 25 through resistor to GND | Observe LED polarity and resistor rating |
+
+![ESP32 DevKit V1 wiring diagram for the OLED, buttons, and alert LED](docs/images/wiring-schematic.png)
+
+*Wiring diagram reproduced from the final report. Verify module pin labels and
+the LED resistor on the actual assembly.*
+
+### Prototype photos
+
+<p align="center">
+  <img src="docs/images/breadboard-prototype.jpg" alt="IoT Sentinel breadboard prototype" width="320">
+  <img src="docs/images/oled-on-prototype.png" alt="OLED displaying live IoT Sentinel data" width="320">
+</p>
+<p align="center"><em>Breadboard prototype and OLED on the working ESP32 assembly, reproduced from the final report.</em></p>
 
 For each button, connect one contact to its GPIO and the other to GND. The
 internal pull-up reads HIGH while released; pressing connects the input to
@@ -175,6 +237,11 @@ manager groups observations by MAC, updates signal and activity statistics,
 and expires entries that have not been seen for five minutes. The OLED and
 terminal display the tracked records; risk evaluation runs over every tracked
 record regardless of the visible filter.
+
+![System architecture showing scanner and sniffer observation paths](docs/images/system-architecture.png)
+
+*System architecture: scanner and sniffer observations feed the shared device
+tracking and risk-analysis pipeline.*
 
 The default `esp32dev` profile uses promiscuous reception for management,
 data, and selected control-frame metadata. It hops channels 1–13, dwelling
@@ -267,6 +334,34 @@ to assess variation from obstructions, antenna orientation, and multipath.
 These calculations provide a relative distance estimate only. See the fuller
 [RSSI calibration procedure](docs/hardware.md#rssi-calibration-procedure).
 
+### Reported RSSI experiment
+
+The final report analyzes 40 samples from one indoor iPhone 11 Personal
+Hotspot experiment. The mean RSSI changes from −45.375 dBm at 1 m to
+−55.500 dBm at 5 m, but is not monotonic; the full per-distance statistics and
+limitations are in [hardware notes](docs/hardware.md#reported-40-sample-experiment).
+The report fits candidate parameters `A = −45.375 dBm`, `n = 1.6876` using
+1, 3, and 5 m, then holds out 2 and 4 m from that same measurement session.
+The reported distance MAE/RMSE are 0.40/0.50 m on held-out distance means, but
+1.55/2.25 m across the 16 individual held-out samples. These are offline
+results, not a general accuracy claim. The source defaults are
+`A = −50 dBm`, `n = 2.0`; the report does not establish the active NVS values
+or confirm that the candidate parameters were saved and read back.
+
+![Reported mean RSSI and sample standard deviation at 1–5 metres](docs/images/rssi-mean-standard-deviation.png)
+
+*Reported per-distance mean and sample standard deviation (8 samples at each
+distance).*
+
+![Distribution of the 40 reported RSSI samples](docs/images/rssi-sample-distribution.png)
+
+*Individual RSSI samples and the mean at each distance.*
+
+![Reported RSSI measurements and three path-loss models](docs/images/rssi-model-comparison.png)
+
+*Offline comparison of default, earlier reference, and candidate calibration
+models. The candidate parameters are not confirmed as active in NVS.*
+
 Settings are stored in ESP32 NVS and loaded at startup:
 
 - RSSI-at-1-meter reference and path-loss exponent
@@ -313,8 +408,11 @@ include/
 test/                      Native host tests
 tools/
   serial_terminal.cpp      Interactive USB serial terminal for a board
+  native_simulator.cpp     Host-only OLED and feature simulation
+  collect_rssi.py          Collect measured raw RSSI samples over USB Serial
 docs/
   hardware.md              Wiring and physical calibration notes
+  images/                   Figures and prototype photos from the final report
 platformio.ini             Firmware profiles and native test configuration
 Makefile                   Build, upload, test, monitor, and terminal targets
 ```
@@ -325,11 +423,13 @@ with [`src/tracking/device_navigator.cpp`](src/tracking/device_navigator.cpp).
 
 ## Build, tests and troubleshooting
 
-Run the host tests and build the terminal without connecting a board:
+Run the host tests and build the host tools without connecting a board:
 
 ```sh
 pio test -e native
+python -m unittest discover -s test -p 'test_collect_rssi.py'
 make .build/simulator
+make .build/native_simulator
 ```
 
 Build either firmware profile:
@@ -339,15 +439,20 @@ pio run -e esp32dev
 pio run -e esp32dev-scan
 ```
 
-`make check` runs native tests, builds the terminal, and builds the firmware
+`make check` runs native tests, builds both host tools, and builds the firmware
 for `ENV` (default `esp32dev`). Common targets include `make build`,
 `make upload PORT=/dev/ttyUSB0`, `make monitor PORT=/dev/ttyUSB0`,
-`make simulator PORT=/dev/ttyUSB0`, `make size`, and `make clean`.
+`make simulator PORT=/dev/ttyUSB0`, `make simulate`, `make size`, and
+`make clean`.
 `make simulator` requires a connected board; `make .build/simulator` only
-compiles the host program. Host tests exercise portable logic such as tracking,
-risk scoring, parsing, and navigation. They do not verify the OLED, physical
-buttons, NVS hardware writes, Wi-Fi reception, or LED wiring. No hardware
-verification is implied by a successful build or host test.
+compiles the serial host program. `make simulate` runs a separate host-only
+simulation and does not access a serial port. The Python unittest command
+checks the RSSI serial parser and fresh-observation logic. Host tests exercise
+portable logic such as tracking, risk scoring, parsing, and navigation. They
+do not verify the OLED, physical buttons, NVS hardware writes, Wi-Fi reception,
+or LED wiring. The final report records 11/11 hardware-function checks by the
+team; those board checks are not rerun by these repository commands. No
+hardware verification is implied by a successful build or host test.
 
 | Symptom | Check |
 |---|---|
@@ -369,5 +474,9 @@ verification is implied by a successful build or host test.
 - RSSI-derived distance/trend and AP/client role/name clues are approximate;
   randomized MAC addresses, channel hopping, scan visibility, multipath, and
   device behavior affect what can be observed.
+- The reported 40-sample RSSI set comes from one source and one indoor session.
+  Its CSV has no timestamps, channel, BSSID, or synchronized raw/filtered
+  series, so it cannot establish long-term repeatability or validate the
+  firmware's moving-average output. See the [experiment notes](docs/hardware.md#reported-40-sample-experiment).
 - Risk scores are heuristics over metadata and cannot establish that a device
   is a camera, microphone, malicious, or intentionally monitoring anyone.
