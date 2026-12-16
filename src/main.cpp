@@ -295,11 +295,12 @@ static void sendSimulatorData(unsigned long now) {
         return;
     }
 
-    Serial.printf("@SCREEN|%lu|%u|%u|%u\n",
+    Serial.printf("@SCREEN|%lu|%u|%u|%u|%u\n",
                   now,
                   (unsigned)deviceManager.deviceCount(),
                   (unsigned)selectedTableIndex(),
-                  navigator.detailMode() ? 1U : 0U);
+                  navigator.detailMode() ? 1U : 0U,
+                  initialScanComplete ? 0U : 1U);
     char selectedMac[18] = "none";
     if (navigator.selected(deviceManager) != nullptr) {
         formatMac(navigator.selected(deviceManager)->mac,

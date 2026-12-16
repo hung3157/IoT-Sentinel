@@ -6,6 +6,8 @@
 #include <ctime>
 #include <fstream>
 #include <fcntl.h>
+#include <cmath>
+#include <iomanip>
 #include <sys/ioctl.h>
 #include <iostream>
 #include <map>
@@ -38,18 +40,11 @@ struct DeviceData {
     unsigned long probeResponseCount;
 };
 
-struct DeviceGuess {
-    std::string label;
-    std::string confidence;
-    std::string reason;
-    std::string nameClue;
-    std::string vendor;
-};
-
 struct ScreenData {
     unsigned long timeMs;
     size_t selected;
     bool detailMode;
+    bool initialScan;
     std::vector<DeviceData> devices;
     std::string filterName;
     size_t filterCount;
@@ -57,7 +52,6 @@ struct ScreenData {
 };
 
 static bool helpMode = false;
-static std::map<std::string, std::string> vendorByPrefix;
 
 static std::vector<std::string> splitLine(const std::string& line) {
     std::vector<std::string> parts;
@@ -103,172 +97,20 @@ static bool readDevice(const std::vector<std::string>& fields,
     return true;
 }
 
-static bool loadVendorDatabase() {
-    const char* configuredPath = std::getenv("NMAP_MAC_PREFIXES");
-    const char* paths[] = {
-        configuredPath,
-        "/usr/share/nmap/nmap-mac-prefixes"
-    };
-
-    for (size_t pathIndex = 0; pathIndex < 2; pathIndex++) {
-        if (paths[pathIndex] == NULL || paths[pathIndex][0] == '\0') {
-            continue;
-        }
-
-        std::ifstream file(paths[pathIndex]);
-        if (!file) {
-            continue;
-        }
-
-        std::string line;
-        while (std::getline(file, line)) {
-            if (line.empty() || line[0] == '#') {
-                continue;
-            }
-
-            std::istringstream input(line);
-            std::string prefix;
-            if (!(input >> prefix)) {
-                continue;
-            }
-
-            std::string vendor;
-            std::getline(input, vendor);
-            const size_t first = vendor.find_first_not_of(" \t");
-            if (first != std::string::npos) {
-                vendor.erase(0, first);
-                vendorByPrefix[prefix] = vendor;
-            }
-        }
-        return true;
-    }
-
-    return false;
-}
-
-static std::string vendorHint(const std::string& mac) {
-    std::string prefix;
-    for (size_t i = 0; i < mac.length() && prefix.length() < 12; i++) {
-        if (std::isxdigit((unsigned char)mac[i])) {
-            prefix += (char)std::toupper((unsigned char)mac[i]);
-        }
-    }
-    if (prefix.length() != 12) {
-        return "Invalid MAC; no vendor lookup";
-    }
-
-    const unsigned int firstByte =
-        (unsigned int)std::strtoul(prefix.substr(0, 2).c_str(), NULL, 16);
-    if ((firstByte & 0x02) != 0) {
-        return "Locally administered MAC; vendor may be randomized";
-    }
-    if ((firstByte & 0x01) != 0) {
-        return "Multicast MAC; not a device vendor";
-    }
-
-    prefix.resize(6);
-    std::transform(prefix.begin(), prefix.end(), prefix.begin(),
-                   [](unsigned char value) {
-                       return (char)std::toupper(value);
-                   });
-    const std::map<std::string, std::string>::const_iterator match =
-        vendorByPrefix.find(prefix);
-    if (match == vendorByPrefix.end()) {
-        return "No match in local vendor database";
-    }
-    return match->second;
-}
-
-static DeviceGuess guessDevice(const DeviceData& device) {
-    std::string name = device.name;
-    std::transform(name.begin(), name.end(), name.begin(),
-                   [](unsigned char value) {
-                       return (char)std::tolower(value);
-                   });
-
-    std::string nameClue = "No useful network-name clue";
-    if (name != device.mac) {
-        if (name.find("camera") != std::string::npos ||
-            name.find("doorbell") != std::string::npos ||
-            name.find("ipcam") != std::string::npos) {
-            nameClue = "Name contains a camera/doorbell keyword";
-        } else if (name.find("printer") != std::string::npos) {
-            nameClue = "Name contains a printer keyword";
-        } else if (name.find("roku") != std::string::npos ||
-                   name.find("chromecast") != std::string::npos ||
-                   name.find("smart tv") != std::string::npos ||
-                   name.find("fire tv") != std::string::npos) {
-            nameClue = "Name contains a TV/streaming keyword";
-        } else if (name.find("speaker") != std::string::npos ||
-                   name.find("sonos") != std::string::npos ||
-                   name.find("alexa") != std::string::npos) {
-            nameClue = "Name contains a speaker keyword";
-        } else if (name.find("phone") != std::string::npos ||
-                   name.find("iphone") != std::string::npos ||
-                   name.find("android") != std::string::npos) {
-            nameClue = "Name contains a phone keyword";
-        } else if (name.find("laptop") != std::string::npos ||
-                   name.find("notebook") != std::string::npos ||
-                   name.find("computer") != std::string::npos) {
-            nameClue = "Name contains a computer keyword";
-        } else if (name.find("bulb") != std::string::npos ||
-                   name.find("light") != std::string::npos ||
-                   name.find("smart plug") != std::string::npos ||
-                   name.find("thermostat") != std::string::npos ||
-                   name.find("sensor") != std::string::npos) {
-            nameClue = "Name contains a smart-home keyword";
-        }
-    }
-
-    const std::string vendor = vendorHint(device.mac);
-
-    if (device.beaconCount > 0 && device.probeRequestCount > 0) {
-        return {"Mixed AP/client activity", "Low",
-                "This MAC sent both beacon and client-probe frames",
-                nameClue, vendor};
-    }
-    if (device.beaconCount >= 3 || device.probeResponseCount >= 2) {
-        std::string evidence = "Observed " +
-                               std::to_string(device.beaconCount) +
-                               " beacons and " +
-                               std::to_string(device.probeResponseCount) +
-                               " probe responses";
-        return {"Likely access point?", "High", evidence, nameClue, vendor};
-    }
-    if (device.beaconCount > 0 || device.probeResponseCount > 0) {
-        return {"Possible access point?", "Medium",
-                "One beacon or probe response observed so far",
-                nameClue, vendor};
-    }
-    if (device.probeRequestCount >= 3) {
-        return {"Likely Wi-Fi client?", "Medium",
-                "Repeated probe requests; client MAC may be randomized",
-                nameClue, vendor};
-    }
-    if (device.probeRequestCount > 0) {
-        return {"Possible Wi-Fi client?", "Low",
-                "One client probe request observed",
-                nameClue, vendor};
-    }
-    if (device.frameType == 2 || device.frameType == 3) {
-        return {"Wi-Fi device", "Low",
-                "Data/control frames do not reveal a specific role",
-                nameClue, vendor};
-    }
-    return {"Unknown", "Low", "No identifying frame pattern observed",
-            nameClue, vendor};
-}
-
 static void printList(const ScreenData& screen) {
-    std::cout << "+------------------- IOT SENTINEL --------------------+\n";
-    std::cout << "| " << screen.filterName << " (" << screen.filterCount
-              << ")                                                   |\n";
-    if (screen.devices.empty() && screen.filterName == "ALL") {
-        std::cout << "|                    Scanning...                      |\n";
-    } else if (screen.devices.empty() && screen.filterName == "UNKNOWN") {
-        std::cout << "|                 No unknown devices                  |\n";
-    } else if (screen.devices.empty() && screen.filterName == "KNOWN") {
-        std::cout << "|                  No known devices                   |\n";
+    std::cout << screen.filterName << " (" << screen.filterCount << ")\n";
+    std::cout << "--------------------------------\n";
+    if (screen.filterCount == 0) {
+        if (screen.devices.empty() && screen.filterName == "ALL") {
+            std::cout << "\nScanning...\n";
+        } else if (screen.filterName == "UNKNOWN") {
+            std::cout << "\nNo unknown devices\n";
+        } else if (screen.filterName == "KNOWN") {
+            std::cout << "\nNo known devices\n";
+        } else {
+            std::cout << "\nNo devices\n";
+        }
+        return;
     }
 
     size_t start = 0;
@@ -284,17 +126,14 @@ static void printList(const ScreenData& screen) {
         if (name == device.mac && name.length() > 9) {
             name = name.substr(9);
         }
-        if (name.length() > 15) {
-            name.resize(15);
+        if (name.length() > 8) {
+            name.resize(8);
         }
-        const DeviceGuess guess = guessDevice(device);
-        std::cout << "| " << (start + row == screen.selected ? ">" : " ")
+        std::cout << (start + row == screen.selected ? ">" : " ")
                   << (device.known ? "KNOWN " : "UNKNOWN ")
-                  << name << " [" << guess.label << "]\n";
-        std::cout << "|    " << device.mac << "  RSSI "
-                  << device.rawRssi << " dBm\n";
+                  << name << "\n";
+        std::cout << "  RSSI " << device.rawRssi << " dBm\n";
     }
-    std::cout << "+------------------------------------------------------+\n";
 }
 
 static void printDetails(const ScreenData& screen) {
@@ -304,36 +143,34 @@ static void printDetails(const ScreenData& screen) {
     }
 
     const DeviceData& device = screen.devices[screen.selected];
-    const DeviceGuess guess = guessDevice(device);
-    std::cout << "+-------------------- DEVICE DETAILS --------------------+\n";
-    std::cout << "| " << (device.known ? "KNOWN DEVICE" : "UNKNOWN DEVICE")
-              << "  " << device.name << "\n";
-    std::cout << "| ROLE GUESS: " << guess.label << "\n";
-    std::cout << "| CONFIDENCE: " << guess.confidence << "\n";
-    std::cout << "| EVIDENCE: " << guess.reason << "\n";
-    std::cout << "| NAME CLUE: " << guess.nameClue << "\n";
-    std::cout << "| MANUFACTURER HINT: " << guess.vendor << "\n";
-    std::cout << "| FRAMES: beacon " << device.beaconCount
-              << ", probe request " << device.probeRequestCount
-              << ", response " << device.probeResponseCount << "\n";
-    std::cout << "| MAC: " << device.mac << "\n";
-    std::cout << "| RSSI: " << device.rawRssi << " raw, "
-              << device.averageRssi << " average dBm\n";
+    const char* role =
+        (device.beaconCount > 0 || device.probeResponseCount > 0)
+            ? "AP?"
+            : (device.probeRequestCount > 0 ? "CLIENT?" : "UNKNOWN");
+
+    std::cout << (device.known ? "KNOWN " : "UNKNOWN ")
+              << "ROLE " << role << "\n";
+    std::cout << "SSID: "
+              << (device.name == device.mac ? "--" : device.name.substr(
+                      0, std::min<size_t>(device.name.length(), 15)))
+              << "\n";
+    std::cout << "MAC " << device.mac << "\n";
+    std::cout << "R:" << (int)std::round(device.averageRssi) << " dBm | ";
     if (device.distance >= 0.0f) {
-        std::cout << "| DISTANCE: about " << device.distance << " m\n";
+        std::cout << "D:" << std::fixed << std::setprecision(1)
+                  << device.distance << "m";
     } else {
-        std::cout << "| DISTANCE: unavailable\n";
+        std::cout << "D:--";
     }
-    std::cout << "| CHANNEL: " << device.channel
-              << "  PACKETS: " << device.packets << "\n";
-    std::cout << "| SEEN: " << device.seen << "  AGE: "
-              << device.age << " s\n";
-    std::cout << "| TREND: " << device.trend
-              << "  ACTIVITY: " << device.activity << "/min\n";
-    std::cout << "| RISK: " << device.risk << " ("
-              << device.riskScore << "/100)\n";
-    std::cout << "| Guess is only a clue, not a confirmed device identity.\n";
-    std::cout << "+--------------------------------------------------------+\n";
+    std::cout << "\n";
+    std::cout << "CH " << device.channel << "\n";
+    std::cout << "AGE " << device.age << "s | SEEN "
+              << (device.seen < 1000 ? std::to_string(device.seen)
+                                     : std::to_string(device.seen / 1000) + "k")
+              << "\n";
+    std::cout << "TREND: " << device.trend << "\n";
+    std::cout << "RISK: " << device.risk << " " << device.riskScore
+              << "/100\n";
 }
 
 static void printHelpScreen() {
@@ -365,16 +202,18 @@ static void printScreen(const ScreenData& screen) {
         return;
     }
 
-    if (screen.detailMode) {
+    if (screen.initialScan) {
+        std::cout << "INITIAL WIFI SCAN\n";
+        std::cout << "--------------------------------\n";
+        std::cout << "\nCollecting devices...\n";
+        std::cout << "\nFound: " << screen.devices.size() << "\n";
+        std::cout << "\nPlease wait\n";
+    } else if (screen.detailMode) {
         printDetails(screen);
     } else {
         printList(screen);
     }
-    std::cout << "ESP32 connected | Uptime: " << screen.timeMs / 1000
-              << " s | Devices: " << screen.devices.size() << "\n\n";
-    std::cout << "Keys (press Enter): 1 refresh, 2 list/details, "
-                 "3 next, 4 previous, b list, 5 known/unknown, f filter, h help, q quit\n> "
-              << std::flush;
+    std::cout << std::flush;
 }
 
 static bool sendCommand(int serialFd, char command) {
@@ -394,10 +233,11 @@ static bool processLine(const std::string& line, ScreenData& screen) {
         return false;
     }
 
-    if (fields[0] == "@SCREEN" && fields.size() == 5) {
+    if (fields[0] == "@SCREEN" && fields.size() == 6) {
         screen.timeMs = std::strtoul(fields[1].c_str(), NULL, 10);
         screen.selected = (size_t)std::strtoul(fields[3].c_str(), NULL, 10);
         screen.detailMode = std::atoi(fields[4].c_str()) != 0;
+        screen.initialScan = std::atoi(fields[5].c_str()) != 0;
         screen.devices.clear();
     } else if (fields[0] == "@FILTER" && fields.size() == 4) {
         screen.filterName = fields[1];
@@ -488,24 +328,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (!loadVendorDatabase()) {
-        std::cerr << "No local Nmap MAC-prefix database found; manufacturer "
-                     "hints will be unavailable. Set NMAP_MAC_PREFIXES to "
-                     "a local nmap-mac-prefixes file.\n";
-    }
-
-    printHelpScreen();
-    std::cout << "Waiting for ESP32 data on " << argv[1] << "...\n"
-              << std::flush;
-
     ScreenData screen{};
     screen.filterName = "ALL";
     screen.filterCount = 0;
     std::string inputLine;
     std::string serialLine;
-    const time_t startTime = time(NULL);
-    bool gotReport = false;
-    bool waitingMessageShown = false;
     while (true) {
         fd_set readSet;
         FD_ZERO(&readSet);
@@ -529,9 +356,7 @@ int main(int argc, char** argv) {
             if (bytesRead > 0) {
                 for (ssize_t i = 0; i < bytesRead; i++) {
                     if (buffer[i] == '\n') {
-                        if (processLine(serialLine, screen)) {
-                            gotReport = true;
-                        }
+                        processLine(serialLine, screen);
                         serialLine.clear();
                     } else if (buffer[i] != '\r' && serialLine.length() < 512) {
                         serialLine += buffer[i];
@@ -542,15 +367,6 @@ int main(int argc, char** argv) {
                           << std::strerror(errno) << "\n";
                 break;
             }
-        }
-
-        if (!gotReport && !waitingMessageShown &&
-            time(NULL) - startTime >= 5) {
-            std::cout << "\nStill waiting for ESP32 data. Check that the "
-                         "updated firmware is uploaded and no serial monitor "
-                         "is using this port.\n"
-                      << std::flush;
-            waitingMessageShown = true;
         }
 
         if (FD_ISSET(STDIN_FILENO, &readSet)) {

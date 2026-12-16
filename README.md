@@ -140,9 +140,9 @@ The OLED list header shows the selected filter and matching count, such as
 `UNKNOWN (4)`. It is intended to show up to three rows with a selection marker,
 KNOWN/UNKNOWN status, a shortened SSID or MAC suffix, and raw RSSI. Inspect
 shows the selected MAC, role guess, SSID, filtered RSSI, estimated distance,
-channel, age, observation count, RSSI trend, and risk score. The terminal
-displays a fuller record, including the selected MAC, activity, packet counts,
-and heuristic role/vendor hints.
+channel, age, observation count, RSSI trend, and risk score. The interactive
+terminal mirrors these OLED views and does not add role guesses, vendor hints,
+packet counters, or other diagnostic fields to the on-screen display.
 
 The filter order is ALL → UNKNOWN → KNOWN → ALL. UNKNOWN means the user has not
 marked that MAC as familiar; KNOWN means the user has marked it. The count is
@@ -199,15 +199,9 @@ RSSI, channel, frame subtype, and parsed SSID are observations. Filtered RSSI
 and packet rate are calculated from observations. The displayed distance is
 estimated from RSSI and calibration parameters, not measured by ranging.
 Approaching/moving-away is a trend inferred from recent RSSI samples. AP/client
-roles in the terminal are guesses based on accumulated beacon, probe-request,
-and probe-response counts; a network-name keyword or local manufacturer
-lookup is only a clue. None of these derived values confirms device identity,
-physical distance, or intent.
-
-On Linux, the terminal can use the local Nmap `nmap-mac-prefixes` database for
-a manufacturer hint. Set `NMAP_MAC_PREFIXES` to another local copy if needed.
-Locally administered MAC addresses are not looked up because they may be
-randomized. A manufacturer hint does not identify a device type.
+roles are guesses based on accumulated beacon, probe-request, and
+probe-response counts; a network-name keyword is only a clue. None of these
+derived values confirms device identity, physical distance, or intent.
 
 ## Risk scoring and alerts
 
