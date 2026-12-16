@@ -139,11 +139,11 @@ void WiFiSniffer::handlePacket(
 
     PendingObservation pending{};
     pending.frameSubtype = subtype;
-    pending.timestamp = millis();
+    pending.timestamp = static_cast<uint32_t>(millis());
     pending.rssi = packet.rx_ctrl.rssi;
     pending.channel = packet.rx_ctrl.channel;
 
-    if (!extractFrameDeviceMac(frame, length, pending.mac)) {
+    if (!extractFrameTransmitterMac(frame, length, pending.mac)) {
         return;
     }
 

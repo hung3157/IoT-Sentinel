@@ -7,6 +7,7 @@
 #include <fstream>
 #include <fcntl.h>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <sys/ioctl.h>
 #include <iostream>
@@ -52,6 +53,77 @@ struct ScreenData {
 };
 
 static bool helpMode = false;
+static const size_t kMaxSerialLineLength = 256;
+
+static bool parseUnsigned(const std::string& text, uint64_t maximum,
+                          uint64_t& value) {
+    if (text.empty()) {
+        return false;
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] < '0' || text[i] > '9') {
+            return false;
+        }
+    }
+    errno = 0;
+    char* end = NULL;
+    const unsigned long long parsed =
+        std::strtoull(text.c_str(), &end, 10);
+    if (errno == ERANGE || end == text.c_str() || *end != '\0' ||
+        parsed > maximum) {
+        return false;
+    }
+    value = static_cast<uint64_t>(parsed);
+    return true;
+}
+
+static bool parseSigned(const std::string& text, int minimum, int maximum,
+                        int& value) {
+    if (text.empty()) {
+        return false;
+    }
+    errno = 0;
+    char* end = NULL;
+    const long parsed = std::strtol(text.c_str(), &end, 10);
+    if (errno == ERANGE || end == text.c_str() || *end != '\0' ||
+        parsed < minimum || parsed > maximum) {
+        return false;
+    }
+    value = static_cast<int>(parsed);
+    return true;
+}
+
+static bool parseFloat(const std::string& text, float& value) {
+    if (text.empty()) {
+        return false;
+    }
+    errno = 0;
+    char* end = NULL;
+    const float parsed = std::strtof(text.c_str(), &end);
+    if (errno == ERANGE || end == text.c_str() || *end != '\0' ||
+        !std::isfinite(parsed)) {
+        return false;
+    }
+    value = parsed;
+    return true;
+}
+
+static bool validMacString(const std::string& mac) {
+    if (mac.length() != 17) {
+        return false;
+    }
+    for (size_t i = 0; i < mac.length(); ++i) {
+        if ((i + 1) % 3 == 0) {
+            if (mac[i] != ':') {
+                return false;
+            }
+        } else if (!std::isxdigit(
+                       static_cast<unsigned char>(mac[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static std::vector<std::string> splitLine(const std::string& line) {
     std::vector<std::string> parts;
@@ -74,26 +146,68 @@ static bool readDevice(const std::vector<std::string>& fields,
         return false;
     }
 
-    device.known = std::atoi(fields[2].c_str()) != 0;
+    uint64_t number = 0;
+    if (!parseUnsigned(fields[1], 63, number) ||
+        !parseUnsigned(fields[2], 1, number) ||
+        !validMacString(fields[3]) ||
+        !parseSigned(fields[5], -127, 0, device.rawRssi) ||
+        !parseFloat(fields[6], device.averageRssi) ||
+        device.averageRssi < -127.0f || device.averageRssi > 0.0f ||
+        !parseSigned(fields[7], 1, 13, device.channel) ||
+        !parseUnsigned(fields[8], UINT32_MAX, number)) {
+        return false;
+    }
+    device.packets = static_cast<unsigned long>(number);
+    if (!parseUnsigned(fields[9], UINT32_MAX, number)) {
+        return false;
+    }
+    device.seen = static_cast<unsigned long>(number);
+    if (!parseUnsigned(fields[10], UINT32_MAX, number)) {
+        return false;
+    }
+    device.age = static_cast<unsigned long>(number);
+    if (!parseFloat(fields[11], device.distance) ||
+        (device.distance < 0.0f && device.distance != -1.0f) ||
+        (fields[12] != "APPROACHING" && fields[12] != "STABLE" &&
+         fields[12] != "MOVING AWAY") ||
+        !parseUnsigned(fields[13], UINT16_MAX, number) ||
+        (fields[14] != "LOW" && fields[14] != "MEDIUM" &&
+         fields[14] != "HIGH")) {
+        return false;
+    }
+    device.activity = static_cast<unsigned int>(number);
+    if (!parseUnsigned(fields[15], 100, number)) {
+        return false;
+    }
+    device.riskScore = static_cast<unsigned int>(number);
+    if (!parseUnsigned(fields[16], 3, number)) {
+        return false;
+    }
+    device.frameType = static_cast<unsigned int>(number);
+    if (!parseUnsigned(fields[17], 15, number)) {
+        return false;
+    }
+    device.frameSubtype = static_cast<unsigned int>(number);
+    if (!parseUnsigned(fields[18], UINT32_MAX, number)) {
+        return false;
+    }
+    device.beaconCount = static_cast<unsigned long>(number);
+    if (!parseUnsigned(fields[19], UINT32_MAX, number)) {
+        return false;
+    }
+    device.probeRequestCount = static_cast<unsigned long>(number);
+    if (!parseUnsigned(fields[20], UINT32_MAX, number)) {
+        return false;
+    }
+    device.probeResponseCount = static_cast<unsigned long>(number);
+    if (!parseUnsigned(fields[2], 1, number)) {
+        return false;
+    }
+    device.known = number == 1;
     device.mac = fields[3];
     device.name = fields[4];
-    device.rawRssi = std::atoi(fields[5].c_str());
-    device.averageRssi = (float)std::atof(fields[6].c_str());
-    device.channel = std::atoi(fields[7].c_str());
-    device.packets = std::strtoul(fields[8].c_str(), NULL, 10);
-    device.seen = std::strtoul(fields[9].c_str(), NULL, 10);
-    device.age = std::strtoul(fields[10].c_str(), NULL, 10);
-    device.distance = (float)std::atof(fields[11].c_str());
     device.trend = fields[12];
-    device.activity = (unsigned int)std::strtoul(fields[13].c_str(), NULL, 10);
     device.risk = fields[14];
-    device.riskScore = (unsigned int)std::strtoul(fields[15].c_str(), NULL, 10);
-    device.frameType = (unsigned int)std::strtoul(fields[16].c_str(), NULL, 10);
-    device.frameSubtype =
-        (unsigned int)std::strtoul(fields[17].c_str(), NULL, 10);
-    device.beaconCount = std::strtoul(fields[18].c_str(), NULL, 10);
-    device.probeRequestCount = std::strtoul(fields[19].c_str(), NULL, 10);
-    device.probeResponseCount = std::strtoul(fields[20].c_str(), NULL, 10);
     return true;
 }
 
@@ -218,11 +332,29 @@ static void printScreen(const ScreenData& screen) {
 
 static bool sendCommand(int serialFd, char command) {
     const char message[] = {command, '\n'};
-    const ssize_t sent = write(serialFd, message, sizeof(message));
-    if (sent != (ssize_t)sizeof(message)) {
-        std::cerr << "Could not send command to ESP32: "
-                  << std::strerror(errno) << "\n";
-        return false;
+    size_t sent = 0;
+    while (sent < sizeof(message)) {
+        const ssize_t result =
+            write(serialFd, message + sent, sizeof(message) - sent);
+        if (result > 0) {
+            sent += static_cast<size_t>(result);
+            continue;
+        }
+        if (result < 0 && errno != EAGAIN && errno != EINTR) {
+            std::cerr << "Could not send command to ESP32: "
+                      << std::strerror(errno) << "\n";
+            return false;
+        }
+        fd_set writeSet;
+        FD_ZERO(&writeSet);
+        FD_SET(serialFd, &writeSet);
+        struct timeval timeout = {1, 0};
+        const int ready =
+            select(serialFd + 1, NULL, &writeSet, NULL, &timeout);
+        if (ready <= 0) {
+            std::cerr << "Timed out sending command to ESP32\n";
+            return false;
+        }
     }
     return true;
 }
@@ -234,15 +366,41 @@ static bool processLine(const std::string& line, ScreenData& screen) {
     }
 
     if (fields[0] == "@SCREEN" && fields.size() == 6) {
-        screen.timeMs = std::strtoul(fields[1].c_str(), NULL, 10);
-        screen.selected = (size_t)std::strtoul(fields[3].c_str(), NULL, 10);
-        screen.detailMode = std::atoi(fields[4].c_str()) != 0;
-        screen.initialScan = std::atoi(fields[5].c_str()) != 0;
+        uint64_t time = 0;
+        uint64_t count = 0;
+        uint64_t selected = 0;
+        uint64_t detail = 0;
+        uint64_t initial = 0;
+        if (!parseUnsigned(fields[1], UINT32_MAX, time) ||
+            !parseUnsigned(fields[2], 64, count) ||
+            !parseUnsigned(fields[3], 63, selected) ||
+            !parseUnsigned(fields[4], 1, detail) ||
+            !parseUnsigned(fields[5], 1, initial) ||
+            (count == 0 && selected != 0) ||
+            (count > 0 && selected >= count)) {
+            std::cerr << "Ignoring malformed ESP32 screen record.\n";
+            return false;
+        }
+        screen.timeMs = static_cast<unsigned long>(time);
+        screen.selected = static_cast<size_t>(selected);
+        screen.detailMode = detail != 0;
+        screen.initialScan = initial != 0;
         screen.devices.clear();
     } else if (fields[0] == "@FILTER" && fields.size() == 4) {
+        uint64_t count = 0;
+        if ((fields[1] != "ALL" && fields[1] != "UNKNOWN" &&
+             fields[1] != "KNOWN") ||
+            !parseUnsigned(fields[2], 64, count) ||
+            (fields[3] != "none" && !validMacString(fields[3]))) {
+            std::cerr << "Ignoring malformed ESP32 filter record.\n";
+            return false;
+        }
         screen.filterName = fields[1];
-        screen.filterCount = std::strtoul(fields[2].c_str(), NULL, 10);
+        screen.filterCount = static_cast<size_t>(count);
         screen.selectedMac = fields[3];
+    } else if (fields[0] == "@SCREEN" || fields[0] == "@FILTER" ||
+               fields[0] == "@SNIFFER") {
+        std::cerr << "Ignoring malformed ESP32 protocol record.\n";
     } else if (fields[0] == "@DEVICE") {
         DeviceData device{};
         if (readDevice(fields, device)) {
@@ -252,6 +410,10 @@ static bool processLine(const std::string& line, ScreenData& screen) {
                       << fields.size() << " fields).\n";
         }
     } else if (fields[0] == "@END") {
+        if (fields.size() != 1) {
+            std::cerr << "Ignoring malformed ESP32 end record.\n";
+            return false;
+        }
         if (screen.filterName == "UNKNOWN" ||
             screen.filterName == "KNOWN") {
             std::vector<DeviceData> filtered;
@@ -333,6 +495,8 @@ int main(int argc, char** argv) {
     screen.filterCount = 0;
     std::string inputLine;
     std::string serialLine;
+    bool discardSerialLine = false;
+    bool discardInputLine = false;
     while (true) {
         fd_set readSet;
         FD_ZERO(&readSet);
@@ -356,12 +520,25 @@ int main(int argc, char** argv) {
             if (bytesRead > 0) {
                 for (ssize_t i = 0; i < bytesRead; i++) {
                     if (buffer[i] == '\n') {
-                        processLine(serialLine, screen);
+                        if (discardSerialLine) {
+                            std::cerr << "Discarded oversized serial record.\n";
+                        } else {
+                            processLine(serialLine, screen);
+                        }
                         serialLine.clear();
+                        discardSerialLine = false;
                     } else if (buffer[i] != '\r' && serialLine.length() < 512) {
-                        serialLine += buffer[i];
+                        if (!discardSerialLine &&
+                            serialLine.length() < kMaxSerialLineLength) {
+                            serialLine += buffer[i];
+                        } else {
+                            discardSerialLine = true;
+                        }
                     }
                 }
+            } else if (bytesRead == 0) {
+                std::cerr << "ESP32 serial connection closed.\n";
+                break;
             } else if (bytesRead < 0 && errno != EAGAIN && errno != EINTR) {
                 std::cerr << "Could not read from ESP32: "
                           << std::strerror(errno) << "\n";
@@ -377,7 +554,18 @@ int main(int argc, char** argv) {
             }
             for (ssize_t i = 0; i < bytesRead; i++) {
                 if (input[i] == '\n' || input[i] == '\r') {
+                    if (discardInputLine) {
+                        std::cout << "Input too long; enter one key only.\n";
+                        inputLine.clear();
+                        discardInputLine = false;
+                        continue;
+                    }
                     if (inputLine.empty()) {
+                        continue;
+                    }
+                    if (inputLine.length() != 1) {
+                        std::cout << "Enter one key only. Press h for help.\n";
+                        inputLine.clear();
                         continue;
                     }
                     const char command = inputLine[0];
@@ -412,8 +600,12 @@ int main(int argc, char** argv) {
                     } else {
                         std::cout << "Unknown key. Press h for help.\n";
                     }
-                } else if (inputLine.length() < 16) {
+                } else if (discardInputLine) {
+                    continue;
+                } else if (inputLine.length() < 1) {
                     inputLine += input[i];
+                } else {
+                    discardInputLine = true;
                 }
             }
         }

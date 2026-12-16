@@ -5,11 +5,12 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
 
+#include "config.h"
 #include "wifi/radio_observation.h"
 
 class WiFiSniffer {
 public:
-    static const size_t kQueueCapacity = 256;
+    static const size_t kQueueCapacity = SentinelConfig::kSnifferQueueCapacity;
 
     WiFiSniffer();
 
@@ -23,7 +24,7 @@ private:
         uint8_t mac[6];
         int8_t rssi;
         uint8_t channel;
-        unsigned long timestamp;
+        uint32_t timestamp;
         RadioFrameType frameType;
         uint8_t frameSubtype;
         bool hasSSID;

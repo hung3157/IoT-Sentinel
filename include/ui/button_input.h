@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <cstdint>
 
 #include "config.h"
 
@@ -16,26 +17,25 @@ class ButtonInput {
 public:
     ButtonInput(uint8_t nextPin, uint8_t modePin,
                 uint8_t prevPin, uint8_t markPin, uint8_t filterPin,
-                unsigned long debounceMs =
+                uint32_t debounceMs =
                     SentinelConfig::kButtonDebounceMs);
 
     void begin();
-    ButtonEvents update(unsigned long now);
+    ButtonEvents update(uint32_t now);
 
 private:
     struct ButtonState {
         uint8_t pin;
-        unsigned long lastPressedAt;
+        uint32_t lastPressedAt;
         bool hasPressed;
     };
 
-    bool updateButton(ButtonState& button, bool pending,
-                      unsigned long now);
+    bool updateButton(ButtonState& button, bool pending, uint32_t now);
 
     ButtonState next_;
     ButtonState mode_;
     ButtonState prev_;
     ButtonState mark_;
     ButtonState filter_;
-    unsigned long debounceMs_;
+    uint32_t debounceMs_;
 };

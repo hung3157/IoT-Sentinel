@@ -1,10 +1,19 @@
 #include "tracking/rssi_filter.h"
 
+#include <cmath>
+#include <limits>
+
 RssiFilter::RssiFilter() : sum_(0.0f), nextIndex_(0), sampleCount_(0) {
     reset();
 }
 
 float RssiFilter::addSample(float sample) {
+    if (!std::isfinite(sample) ||
+        sample < SentinelConfig::kMinimumRssiDbm ||
+        sample > SentinelConfig::kMaximumRssiDbm) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+
     if (sampleCount_ == kWindowSize) {
         sum_ -= samples_[nextIndex_];
     } else {
@@ -25,7 +34,7 @@ float RssiFilter::value() const {
 }
 
 float RssiFilter::trendChange() const {
-    if (sampleCount_ < 4) {
+    if (sampleCount_ < SentinelConfig::kRssiTrendMinimumSamples) {
         return 0.0f;
     }
 

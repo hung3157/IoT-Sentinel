@@ -11,17 +11,24 @@ from pathlib import Path
 BAUD_RATE = 115200
 SAMPLE_COUNT = 8
 DISTANCES_M = (1, 2, 3, 4, 5)
-STABILIZE_SECONDS = 3
-NO_DATA_TIMEOUT_SECONDS = 20
+STABILIZE_SECONDS = 7
+NO_DATA_TIMEOUT_SECONDS = 30
+MAX_RECORD_AGE_SECONDS = 20
 OUTPUT_FILE = Path("rssi_measured.csv")
 DEVICE_FIELD_COUNT = 21
+UINT32_MAX = (1 << 32) - 1
 
 
 def normalize_mac(value):
     compact = value.strip().replace(":", "").replace("-", "")
     if not re.fullmatch(r"[0-9a-fA-F]{12}", compact):
         raise ValueError("MAC/BSSID phải gồm 12 ký tự hex.")
-    return ":".join(compact[index:index + 2] for index in range(0, 12, 2)).upper()
+    normalized = ":".join(
+        compact[index:index + 2] for index in range(0, 12, 2)).upper()
+    octets = bytes.fromhex(compact)
+    if not any(octets) or octets[0] & 1:
+        raise ValueError("MAC/BSSID phải là địa chỉ unicast hợp lệ.")
+    return normalized
 
 
 def parse_device_record(line):
@@ -33,9 +40,12 @@ def parse_device_record(line):
         mac = normalize_mac(fields[3])
         rssi = int(fields[5])
         seen = int(fields[9])
+        age = int(fields[10])
     except ValueError:
         return None
-    if seen < 0:
+    if not -127 <= rssi <= 0 or not 0 <= seen <= UINT32_MAX:
+        return None
+    if not 0 <= age < MAX_RECORD_AGE_SECONDS:
         return None
     return mac, rssi, seen
 
@@ -47,13 +57,32 @@ class FreshRSSIReader:
         self.connection = connection
         self.target_mac = target_mac
         self.last_seen = None
+        self.last_screen_time = None
+        self.target_seen = False
 
     def process_line(self, line):
+        fields = line.strip().split("|")
+        if fields and fields[0] == "@SCREEN" and len(fields) == 6:
+            try:
+                screen_time = int(fields[1])
+            except ValueError:
+                return None
+            if not 0 <= screen_time <= UINT32_MAX:
+                return None
+            if self.last_screen_time is not None:
+                elapsed = (screen_time - self.last_screen_time) & UINT32_MAX
+                if elapsed > UINT32_MAX // 2:
+                    self.last_seen = None
+                    self.target_seen = False
+            self.last_screen_time = screen_time
+            return None
+
         record = parse_device_record(line)
         if record is None or record[0] != self.target_mac:
             return None
 
         _, rssi, seen = record
+        self.target_seen = True
         if self.last_seen is None or seen < self.last_seen:
             self.last_seen = seen
             return None
@@ -83,6 +112,7 @@ class FreshRSSIReader:
 
     def reset_baseline(self):
         self.last_seen = None
+        self.target_seen = False
         self.connection.reset_input_buffer()
 
 
@@ -138,6 +168,8 @@ def collect(connection, target_mac, output):
         reader.reset_baseline()
         print("Đợi {} giây ổn định...".format(STABILIZE_SECONDS))
         reader.stabilize(STABILIZE_SECONDS)
+        if not reader.target_seen:
+            print("Chưa thấy BSSID mục tiêu trong bản tin mới; tiếp tục chờ.")
 
         readings = []
         while len(readings) < SAMPLE_COUNT:

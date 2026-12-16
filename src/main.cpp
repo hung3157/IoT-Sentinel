@@ -1,16 +1,23 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <cerrno>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "ui/button_input.h"
 #include "wifi/channel_hopper.h"
 #include "config.h"
 #include "alert/alert_controller.h"
+#include "alert/alert_led.h"
 #include "tracking/device_manager.h"
 #include "tracking/device_navigator.h"
 #include "ui/oled_ui.h"
 #include "storage/persistent_settings.h"
 #include "alert/risk_engine.h"
+#include "core/time_utils.h"
 #include "wifi/wifi_scanner.h"
 #include "wifi/wifi_sniffer.h"
 
@@ -28,20 +35,107 @@ OledUi oledUi(SentinelConfig::kOledSdaPin, SentinelConfig::kOledSclPin,
 static DeviceNavigator navigator;
 static bool snifferRunning = false;
 static bool scannerRunning = false;
-static unsigned long initialScanStartedMs = 0;
+static uint32_t initialScanStartedMs = 0;
 static bool initialScanComplete = false;
-static unsigned long lastStatusReportMs = 0;
-static unsigned long lastSimulatorReportMs = 0;
-static unsigned long lastDeviceExpireMs = 0;
-static unsigned long lastAlertLedToggleMs = 0;
-static bool alertLedBlinkActive = false;
-static bool alertLedOn = false;
+static uint32_t lastStatusReportMs = 0;
+static uint32_t lastSimulatorReportMs = 0;
+static uint32_t lastDeviceExpireMs = 0;
+static bool hasSimulatorReport = false;
+static bool hasStatusReport = false;
+static bool hasDeviceExpire = false;
+static AlertLed alertLed;
 static RiskEngine riskEngine;
 static AlertController alertController;
 static PersistentSettings persistentSettings;
-static char simulatorCommand[64];
+static char simulatorCommand[SentinelConfig::kMaxSerialCommandLength + 1];
 static size_t simulatorCommandLength = 0;
+static bool simulatorCommandOverflow = false;
+static bool forceReportRequested = false;
 static constexpr uint8_t kWifiStartAttempts = 3;
+static constexpr size_t kSerialWriteChunkSize = 64;
+
+enum ReportPhase {
+    REPORT_SCREEN,
+    REPORT_FILTER,
+    REPORT_SNIFFER,
+    REPORT_DEVICES,
+    REPORT_END
+};
+
+struct ReportSnapshot {
+    Device devices[DeviceManager::kMaxDevices];
+    RiskAssessment risks[DeviceManager::kMaxDevices];
+    uint32_t timestamp;
+    size_t deviceCount;
+    size_t selectedIndex;
+    size_t matchedCount;
+    bool detailMode;
+    bool initialScan;
+    char selectedMac[18];
+    char filterName[8];
+    uint8_t channel;
+    uint32_t droppedObservations;
+    bool includeSniffer;
+};
+
+static ReportSnapshot reportSnapshot;
+static bool reportActive = false;
+static ReportPhase reportPhase = REPORT_SCREEN;
+static size_t reportDeviceIndex = 0;
+static char reportLine[256];
+static size_t reportLineLength = 0;
+static size_t reportLineOffset = 0;
+
+struct SerialLog {
+    char line[64];
+    size_t length;
+};
+
+static SerialLog serialLogs[8];
+static size_t serialLogHead = 0;
+static size_t serialLogTail = 0;
+static size_t serialLogCount = 0;
+static uint32_t droppedSerialLogs = 0;
+
+static void queueSerialLogf(const char* format, ...) {
+    if (serialLogCount == sizeof(serialLogs) / sizeof(serialLogs[0])) {
+        ++droppedSerialLogs;
+        return;
+    }
+
+    SerialLog& log = serialLogs[serialLogTail];
+    va_list args;
+    va_start(args, format);
+    int length = std::vsnprintf(log.line, sizeof(log.line) - 1,
+                                format, args);
+    va_end(args);
+    if (length < 0) {
+        ++droppedSerialLogs;
+        return;
+    }
+    if (static_cast<size_t>(length) >= sizeof(log.line) - 1) {
+        length = sizeof(log.line) - 2;
+    }
+    log.line[length++] = '\n';
+    log.length = static_cast<size_t>(length);
+    serialLogTail = (serialLogTail + 1) %
+                    (sizeof(serialLogs) / sizeof(serialLogs[0]));
+    ++serialLogCount;
+}
+
+static void flushOneSerialLog() {
+    if (reportActive || serialLogCount == 0) {
+        return;
+    }
+    const SerialLog& log = serialLogs[serialLogHead];
+    if (Serial.availableForWrite() < static_cast<int>(log.length)) {
+        return;
+    }
+    Serial.write(reinterpret_cast<const uint8_t*>(log.line), log.length);
+    serialLogHead = (serialLogHead + 1) %
+                    (sizeof(serialLogs) / sizeof(serialLogs[0]));
+    --serialLogCount;
+}
 
 static void startWifi() {
 #if IOT_SENTINEL_USE_SNIFFER
@@ -113,42 +207,27 @@ static const char* riskName(RiskLevel level) {
     return "LOW";
 }
 
-static const char* riskReasonName(uint32_t reasons) {
-    if (reasons & RISK_REASON_STRONG_RSSI) {
-        return "STRONG_RSSI";
-    }
-    if (reasons & RISK_REASON_APPROACHING) {
-        return "APPROACHING";
-    }
-    if (reasons & RISK_REASON_PERSISTENT) {
-        return "PERSISTENT";
-    }
-    if (reasons & RISK_REASON_HIGH_ACTIVITY) {
-        return "HIGH_ACTIVITY";
-    }
-    if (reasons & RISK_REASON_UNKNOWN) {
-        return "UNKNOWN";
-    }
-    return "NORMAL";
-}
-
-static String serialDeviceName(const Device& device) {
+static void serialDeviceName(const Device& device, char name[33]) {
     if (!device.hasSSID) {
-        char mac[18];
+        char mac[18] = {};
         formatMac(device.mac, mac, sizeof(mac));
-        return String(mac);
+        std::strncpy(name, mac, 32);
+        name[32] = '\0';
+        return;
     }
 
-    String name;
-    for (size_t i = 0; i < strlen(device.ssid); i++) {
-        const char value = device.ssid[i];
-        if (value >= 32 && value <= 126 && value != '|') {
-            name += value;
+    size_t index = 0;
+    for (; index < sizeof(device.ssid) - 1 &&
+           device.ssid[index] != '\0'; ++index) {
+        const char value = device.ssid[index];
+        if (value >= 32 && value <= 126 && value != '|' &&
+            value != '\r' && value != '\n') {
+            name[index] = value;
         } else {
-            name += '_';
+            name[index] = '_';
         }
     }
-    return name;
+    name[index] = '\0';
 }
 
 static size_t selectedTableIndex() {
@@ -187,28 +266,87 @@ static size_t selectedFilteredIndex() {
     return 0;
 }
 
+static bool parseFloatToken(const char*& cursor, float& value) {
+    errno = 0;
+    char* end = nullptr;
+    const float parsed = std::strtof(cursor, &end);
+    if (end == cursor || errno == ERANGE || !std::isfinite(parsed)) {
+        return false;
+    }
+    value = parsed;
+    cursor = end;
+    return true;
+}
+
+static bool parseUint32(const char* text, uint32_t& value) {
+    if (text == nullptr || text[0] < '0' || text[0] > '9') {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(text, &end, 10);
+    if (end == text || *end != '\0' || errno == ERANGE ||
+        parsed > UINT32_MAX) {
+        return false;
+    }
+    value = static_cast<uint32_t>(parsed);
+    return true;
+}
+
+static const char* calibrationProfileName(CalibrationProfile profile) {
+    switch (profile) {
+        case CALIBRATION_DEFAULT:
+            return "DEFAULT";
+        case CALIBRATION_INDOOR:
+            return "INDOOR_CALIBRATED";
+        case CALIBRATION_CUSTOM:
+            return "CUSTOM";
+    }
+    return "UNKNOWN";
+}
+
+static void reportCalibration() {
+    const SentinelSettings& settings = persistentSettings.settings();
+    queueSerialLogf("CAL: %s A=%.3f dBm n=%.4f",
+                    calibrationProfileName(settings.calibrationProfile),
+                    settings.rssiAtOneMeterDbm,
+                    settings.pathLossExponent);
+}
+
+static void reportSettingResult(const char* setting, bool saved) {
+    if (!saved) {
+        queueSerialLogf("%s save failed; previous value remains active",
+                        setting);
+    } else if (persistentSettings.hasPersistedSettings()) {
+        queueSerialLogf("%s saved to NVS", setting);
+    } else {
+        queueSerialLogf("%s unchanged; active in RAM, no NVS write", setting);
+    }
+}
+
 static void handleSimulatorCommand(const char* command) {
-    if (command[0] == 'R') {
-        lastSimulatorReportMs = 0;
-    } else if (command[0] == 'M') {
+    if (std::strcmp(command, "R") == 0) {
+        forceReportRequested = true;
+    } else if (std::strcmp(command, "M") == 0) {
         navigator.inspect();
-        lastSimulatorReportMs = 0;
-    } else if (command[0] == 'L') {
+        forceReportRequested = true;
+    } else if (std::strcmp(command, "L") == 0) {
         if (navigator.detailMode()) {
             navigator.inspect();
         }
-        lastSimulatorReportMs = 0;
-    } else if (command[0] == 'N') {
+        forceReportRequested = true;
+    } else if (std::strcmp(command, "N") == 0) {
         navigator.next(deviceManager);
-        lastSimulatorReportMs = 0;
-    } else if (command[0] == 'P') {
+        forceReportRequested = true;
+    } else if (std::strcmp(command, "P") == 0) {
         navigator.previous(deviceManager);
-        lastSimulatorReportMs = 0;
-    } else if (command[0] == 'K') {
+        forceReportRequested = true;
+    } else if (std::strcmp(command, "K") == 0) {
         const Device* device = navigator.selected(deviceManager);
         if (device == nullptr) {
             navigator.sync(deviceManager);
-            Serial.println("Source left the list");
+            oledUi.showNotice("No selection", millis());
+            queueSerialLogf("No selected source");
         } else {
             const bool newKnown = !device->known;
             const bool saved = persistentSettings.setKnown(
@@ -216,141 +354,309 @@ static void handleSimulatorCommand(const char* command) {
             const NavigationResult result = navigator.mark(
                 deviceManager, newKnown, saved, false);
             if (saved) {
-                Serial.printf("Saved: %s\n",
-                              newKnown ? "KNOWN" : "UNKNOWN");
-                oledUi.showNotice(
-                    newKnown ? "Saved: KNOWN" : "Saved: UNKNOWN", millis());
+                const bool durable =
+                    persistentSettings.hasPersistedSettings();
+                queueSerialLogf("%s: %s", durable ? "Saved" : "Applied",
+                                newKnown ? "KNOWN" : "UNKNOWN");
+                oledUi.showNotice(durable
+                                      ? (newKnown ? "Saved: KNOWN"
+                                                  : "Saved: UNKNOWN")
+                                      : "RAM only",
+                                  millis());
             } else {
-                Serial.println("Save failed");
+                queueSerialLogf("Save failed");
                 oledUi.showNotice("Save failed", millis());
             }
             if (result == NAVIGATION_EMPTY) {
-                Serial.println("List empty");
+                queueSerialLogf("List empty");
             }
         }
-        lastSimulatorReportMs = 0;
-    } else if (command[0] == 'F') {
+        forceReportRequested = true;
+    } else if (std::strcmp(command, "F") == 0) {
         navigator.cycleFilter(deviceManager);
-        lastSimulatorReportMs = 0;
-    } else if (command[0] == 'C') {
-        float rssi = -50.0f;
-        float exponent = 2.0f;
-        const char* args = command + 1;
-        if (args[0] == ':') {
-            ++args;
-        }
-        if (sscanf(args, "%f,%f", &rssi, &exponent) == 2 &&
-            rssi < 0.0f && exponent > 0.0f &&
-            exponent <= 10.0f) {
-            persistentSettings.settings().rssiAtOneMeterDbm = rssi;
-            persistentSettings.settings().pathLossExponent = exponent;
-            if (!persistentSettings.save(deviceManager)) {
-                Serial.println("Failed to save calibration");
-                return;
-            }
-            Serial.printf("Calibration saved: RSSI1m=%.1f n=%.2f\n",
-                          rssi, exponent);
+        forceReportRequested = true;
+    } else if (std::strncmp(command, "C:", 2) == 0) {
+        const char* args = command + 2;
+        float rssi = 0.0f;
+        float exponent = 0.0f;
+        if (!parseFloatToken(args, rssi) || *args++ != ',' ||
+            !parseFloatToken(args, exponent) || *args != '\0' ||
+            !PersistentSettingsRecord::validCalibration(rssi, exponent)) {
+            queueSerialLogf("Invalid calibration value");
         } else {
-            Serial.println("Invalid calibration value");
+            const bool saved = persistentSettings.setCalibration(
+                rssi, exponent, CALIBRATION_CUSTOM, deviceManager);
+            reportSettingResult("Calibration", saved);
+            if (saved) {
+                reportCalibration();
+                forceReportRequested = true;
+            }
         }
+    } else if (std::strcmp(command, "CAL:DEFAULT") == 0) {
+        const bool saved = persistentSettings.setCalibrationProfile(
+            CALIBRATION_DEFAULT, deviceManager);
+        reportSettingResult("DEFAULT calibration", saved);
+        if (saved) {
+            reportCalibration();
+            forceReportRequested = true;
+        }
+    } else if (std::strcmp(command, "CAL:INDOOR") == 0) {
+        const bool saved = persistentSettings.setCalibrationProfile(
+            CALIBRATION_INDOOR, deviceManager);
+        reportSettingResult("INDOOR calibration", saved);
+        if (saved) {
+            reportCalibration();
+            forceReportRequested = true;
+        }
+    } else if (std::strcmp(command, "CAL:SHOW") == 0) {
+        reportCalibration();
     } else if (command[0] == 'Q') {
-        unsigned long quietMs = 60000;
-        if (sscanf(command + 1, "%lu", &quietMs) == 1) {
-            persistentSettings.settings().alertQuietPeriodMs = quietMs;
-            alertController.setQuietPeriod(quietMs);
-            persistentSettings.save(deviceManager);
-            Serial.printf("Alert quiet period saved: %lu ms\n", quietMs);
+        uint32_t quietMs = 0;
+        if (parseUint32(command + 1, quietMs)) {
+            const bool saved =
+                persistentSettings.setAlertQuietPeriod(quietMs);
+            reportSettingResult("Alert quiet period", saved);
+            if (saved) {
+                alertController.setQuietPeriod(quietMs);
+            }
+        } else {
+            queueSerialLogf("Invalid quiet-period command");
         }
-    } else if (command[0] == 'E') {
-        int enabled = 1;
-        if (sscanf(command + 1, "%d", &enabled) == 1) {
-            persistentSettings.settings().ledEnabled = enabled != 0;
-            persistentSettings.save(deviceManager);
-            Serial.printf("Alert LED %s\n",
-                          persistentSettings.settings().ledEnabled
-                              ? "enabled" : "disabled");
+    } else if (std::strcmp(command, "E0") == 0 ||
+               std::strcmp(command, "E1") == 0) {
+        const bool enabled = command[1] == '1';
+        const bool saved = persistentSettings.setLedEnabled(enabled);
+        reportSettingResult("Alert LED setting", saved);
+        if (saved) {
+            forceReportRequested = true;
         }
     } else {
-        Serial.println("Unknown simulator command");
+        queueSerialLogf("Unknown command");
     }
 }
 
 static void readSimulatorCommands() {
-    while (Serial.available() > 0) {
+    size_t bytesRead = 0;
+    while (Serial.available() > 0 && bytesRead < 64) {
+        ++bytesRead;
         const char value = (char)Serial.read();
         if (value == '\n' || value == '\r') {
-            if (simulatorCommandLength > 0) {
+            if (simulatorCommandOverflow) {
+                queueSerialLogf("Command too long; discarded");
+            } else if (simulatorCommandLength > 0) {
                 simulatorCommand[simulatorCommandLength] = '\0';
                 handleSimulatorCommand(simulatorCommand);
-                simulatorCommandLength = 0;
             }
-        } else if (simulatorCommandLength < sizeof(simulatorCommand) - 1) {
+            simulatorCommandLength = 0;
+            simulatorCommandOverflow = false;
+        } else if (simulatorCommandOverflow) {
+            continue;
+        } else if (simulatorCommandLength <
+                   SentinelConfig::kMaxSerialCommandLength) {
             simulatorCommand[simulatorCommandLength++] = value;
+        } else {
+            simulatorCommandOverflow = true;
         }
     }
 }
 
-static void sendSimulatorData(unsigned long now) {
-    if (now - lastSimulatorReportMs < 1000UL) {
+static void beginReport(uint32_t now) {
+    reportSnapshot.timestamp = now;
+    reportSnapshot.deviceCount = deviceManager.deviceCount();
+    reportSnapshot.selectedIndex = selectedTableIndex();
+    reportSnapshot.matchedCount = navigator.matchedCount(deviceManager);
+    reportSnapshot.detailMode = navigator.detailMode();
+    reportSnapshot.initialScan = !initialScanComplete;
+    std::strncpy(reportSnapshot.filterName, navigator.filterName(),
+                 sizeof(reportSnapshot.filterName) - 1);
+    reportSnapshot.filterName[sizeof(reportSnapshot.filterName) - 1] = '\0';
+    std::strncpy(reportSnapshot.selectedMac, "none",
+                 sizeof(reportSnapshot.selectedMac) - 1);
+
+    const Device* selected = navigator.selected(deviceManager);
+    if (selected != nullptr) {
+        formatMac(selected->mac, reportSnapshot.selectedMac,
+                  sizeof(reportSnapshot.selectedMac));
+    }
+    for (size_t i = 0; i < reportSnapshot.deviceCount; ++i) {
+        reportSnapshot.devices[i] = *deviceManager.deviceAt(i);
+        reportSnapshot.risks[i] = riskEngine.evaluate(
+            reportSnapshot.devices[i], reportSnapshot.timestamp);
+    }
+    reportSnapshot.includeSniffer = snifferRunning;
+    reportSnapshot.channel = channelHopper.currentChannel();
+    reportSnapshot.droppedObservations = wifiSniffer.droppedCount();
+    reportDeviceIndex = 0;
+    reportPhase = REPORT_SCREEN;
+    reportActive = true;
+    reportLineLength = 0;
+    reportLineOffset = 0;
+    lastSimulatorReportMs = now;
+    hasSimulatorReport = true;
+}
+
+static void finishReportLine() {
+    reportLineLength = 0;
+    reportLineOffset = 0;
+    switch (reportPhase) {
+        case REPORT_SCREEN:
+            reportPhase = REPORT_FILTER;
+            break;
+        case REPORT_FILTER:
+            reportPhase = REPORT_SNIFFER;
+            break;
+        case REPORT_SNIFFER:
+            reportPhase = REPORT_DEVICES;
+            break;
+        case REPORT_DEVICES:
+            ++reportDeviceIndex;
+            break;
+        case REPORT_END:
+            reportActive = false;
+            break;
+    }
+}
+
+static bool prepareReportLine() {
+    int length = 0;
+    while (true) {
+        switch (reportPhase) {
+            case REPORT_SCREEN:
+                length = std::snprintf(
+                    reportLine, sizeof(reportLine),
+                    "@SCREEN|%lu|%u|%u|%u|%u\n",
+                    static_cast<unsigned long>(reportSnapshot.timestamp),
+                    static_cast<unsigned>(reportSnapshot.deviceCount),
+                    static_cast<unsigned>(reportSnapshot.selectedIndex),
+                    reportSnapshot.detailMode ? 1U : 0U,
+                    reportSnapshot.initialScan ? 1U : 0U);
+                break;
+            case REPORT_FILTER:
+                length = std::snprintf(
+                    reportLine, sizeof(reportLine), "@FILTER|%s|%u|%s\n",
+                    reportSnapshot.filterName,
+                    static_cast<unsigned>(reportSnapshot.matchedCount),
+                    reportSnapshot.selectedMac);
+                break;
+            case REPORT_SNIFFER:
+                if (!reportSnapshot.includeSniffer) {
+                    reportPhase = REPORT_DEVICES;
+                    continue;
+                }
+                length = std::snprintf(
+                    reportLine, sizeof(reportLine),
+                    "@SNIFFER|CH%u|DROPPED%lu\n",
+                    static_cast<unsigned>(reportSnapshot.channel),
+                    static_cast<unsigned long>(
+                        reportSnapshot.droppedObservations));
+                break;
+            case REPORT_DEVICES: {
+                if (reportDeviceIndex >= reportSnapshot.deviceCount) {
+                    reportPhase = REPORT_END;
+                    continue;
+                }
+                const Device& device =
+                    reportSnapshot.devices[reportDeviceIndex];
+                const RiskAssessment& risk =
+                    reportSnapshot.risks[reportDeviceIndex];
+                char mac[18] = {};
+                char name[33] = {};
+                formatMac(device.mac, mac, sizeof(mac));
+                serialDeviceName(device, name);
+                uint32_t age = 0;
+                if (!SentinelTime::elapsed(reportSnapshot.timestamp,
+                                           device.lastSeen, age)) {
+                    age = UINT32_MAX;
+                }
+                const float distance =
+                    device.hasDistanceEstimate &&
+                            !isDeviceStale(device,
+                                           reportSnapshot.timestamp)
+                        ? device.distanceMeters
+                        : -1.0f;
+                length = std::snprintf(
+                    reportLine, sizeof(reportLine),
+                    "@DEVICE|%u|%u|%s|%s|%d|%.1f|%d|%lu|%lu|%lu|%.1f|%s|%u|%s|%u|%u|%u|%lu|%lu|%lu\n",
+                    static_cast<unsigned>(reportDeviceIndex),
+                    device.known ? 1U : 0U, mac, name, device.rawRSSI,
+                    device.filteredRSSI, device.channel,
+                    static_cast<unsigned long>(device.packetCount),
+                    static_cast<unsigned long>(device.seenCount),
+                    static_cast<unsigned long>(age / 1000U), distance,
+                    trendName(device.rssiTrend),
+                    static_cast<unsigned>(device.packetsPerMinute),
+                    riskName(risk.level), static_cast<unsigned>(risk.score),
+                    static_cast<unsigned>(device.lastFrameType),
+                    static_cast<unsigned>(device.frameSubtype),
+                    static_cast<unsigned long>(device.beaconCount),
+                    static_cast<unsigned long>(device.probeRequestCount),
+                    static_cast<unsigned long>(device.probeResponseCount));
+                break;
+            }
+            case REPORT_END:
+                length = std::snprintf(reportLine, sizeof(reportLine),
+                                       "@END\n");
+                break;
+        }
+        if (length <= 0 ||
+            static_cast<size_t>(length) >= sizeof(reportLine)) {
+            reportLineLength = 0;
+            return false;
+        }
+        reportLineLength = static_cast<size_t>(length);
+        reportLineOffset = 0;
+        return true;
+    }
+}
+
+static void sendSimulatorData(uint32_t now) {
+    uint32_t elapsed = 0;
+    const bool due = forceReportRequested || (!reportActive &&
+        (!hasSimulatorReport ||
+         (SentinelTime::elapsed(now, lastSimulatorReportMs, elapsed) &&
+          elapsed >= SentinelConfig::kSerialReportIntervalMs)));
+    if (!reportActive && due) {
+        forceReportRequested = false;
+        beginReport(now);
+    }
+    if (!reportActive) {
         return;
     }
 
-    Serial.printf("@SCREEN|%lu|%u|%u|%u|%u\n",
-                  now,
-                  (unsigned)deviceManager.deviceCount(),
-                  (unsigned)selectedTableIndex(),
-                  navigator.detailMode() ? 1U : 0U,
-                  initialScanComplete ? 0U : 1U);
-    char selectedMac[18] = "none";
-    if (navigator.selected(deviceManager) != nullptr) {
-        formatMac(navigator.selected(deviceManager)->mac,
-                  selectedMac, sizeof(selectedMac));
+    if (reportLineLength == 0 && !prepareReportLine()) {
+        reportActive = false;
+        queueSerialLogf("Serial report formatting failed");
+        return;
     }
-    Serial.printf("@FILTER|%s|%u|%s\n",
-                  navigator.filterName(),
-                  (unsigned)navigator.matchedCount(deviceManager),
-                  selectedMac);
-    if (snifferRunning) {
-        Serial.printf("@SNIFFER|CH%u|DROPPED%lu\n",
-                      (unsigned)channelHopper.currentChannel(),
-                      (unsigned long)wifiSniffer.droppedCount());
+
+    const int available = Serial.availableForWrite();
+    if (available <= 0) {
+        return;
     }
-    for (size_t i = 0; i < deviceManager.deviceCount(); i++) {
-        const Device* device = deviceManager.deviceAt(i);
-        const RiskAssessment risk = riskEngine.evaluate(*device, now);
-        const String name = serialDeviceName(*device);
-        char mac[18];
-        formatMac(device->mac, mac, sizeof(mac));
-        Serial.printf(
-            "@DEVICE|%u|%u|%s|%s|%d|%.1f|%d|%lu|%lu|%lu|%.1f|%s|%u|%s|%u|%u|%u|%lu|%lu|%lu\n",
-            (unsigned)i,
-            device->known ? 1U : 0U,
-            mac,
-            name.c_str(),
-            device->rawRSSI,
-            device->filteredRSSI,
-            device->channel,
-            (unsigned long)device->packetCount,
-            device->seenCount,
-            (now - device->lastSeen) / 1000UL,
-            device->hasDistanceEstimate ? device->distanceMeters : -1.0f,
-            trendName(device->rssiTrend),
-            (unsigned)device->packetsPerMinute,
-            riskName(risk.level),
-            (unsigned)risk.score,
-            (unsigned)device->lastFrameType,
-            (unsigned)device->frameSubtype,
-            (unsigned long)device->beaconCount,
-            (unsigned long)device->probeRequestCount,
-            (unsigned long)device->probeResponseCount);
+    size_t chunk = reportLineLength - reportLineOffset;
+    if (chunk > static_cast<size_t>(available)) {
+        chunk = static_cast<size_t>(available);
     }
-    Serial.println("@END");
-    lastSimulatorReportMs = now;
+    if (chunk > kSerialWriteChunkSize) {
+        chunk = kSerialWriteChunkSize;
+    }
+    const size_t written = Serial.write(
+        reinterpret_cast<const uint8_t*>(reportLine + reportLineOffset),
+        chunk);
+    reportLineOffset += written;
+    if (reportLineOffset == reportLineLength) {
+        finishReportLine();
+    }
 }
 
 static void readWifi() {
     if (snifferRunning) {
-        channelHopper.update(millis());
+        channelHopper.update(static_cast<uint32_t>(millis()));
+        uint16_t skippedChannels = 0;
+        if (channelHopper.takeSkippedChannelStatus(skippedChannels)) {
+            queueSerialLogf("Skipped unsupported Wi-Fi channel mask 0x%04X",
+                            static_cast<unsigned>(skippedChannels));
+        }
 
         RadioObservation observation;
         size_t count = 0;
@@ -361,16 +667,26 @@ static void readWifi() {
         }
     }
 
-    if (scannerRunning && wifiScanner.update()) {
-        const RadioObservation* observations = wifiScanner.observations();
-        for (size_t i = 0; i < wifiScanner.observationCount(); i++) {
-            deviceManager.update(observations[i]);
-            WiFiScanner::printObservation(observations[i]);
+    if (scannerRunning) {
+        if (wifiScanner.update()) {
+            const RadioObservation* observations = wifiScanner.observations();
+            for (size_t i = 0; i < wifiScanner.observationCount(); i++) {
+                deviceManager.update(observations[i]);
+            }
+        }
+        WiFiScanEvent event = WIFI_SCAN_EVENT_NONE;
+        int errorCode = 0;
+        if (wifiScanner.takeEvent(event, errorCode)) {
+            if (event == WIFI_SCAN_EVENT_FAILED) {
+                queueSerialLogf("Wi-Fi scan failed (%d)", errorCode);
+            } else if (event == WIFI_SCAN_EVENT_EMPTY) {
+                queueSerialLogf("No Wi-Fi networks found");
+            }
         }
     }
 }
 
-static bool updateButtons(unsigned long now) {
+static bool updateButtons(uint32_t now) {
     const ButtonEvents events = buttons.update(now);
 
     if (events.nextPressed) {
@@ -393,8 +709,13 @@ static bool updateButtons(unsigned long now) {
                 device->mac, newKnown, deviceManager);
             navigator.mark(deviceManager, newKnown, saved, false);
             if (saved) {
+                const bool durable =
+                    persistentSettings.hasPersistedSettings();
                 oledUi.showNotice(
-                    newKnown ? "Saved: KNOWN" : "Saved: UNKNOWN", now);
+                    durable ? (newKnown ? "Saved: KNOWN"
+                                        : "Saved: UNKNOWN")
+                            : "RAM only",
+                    now);
             } else {
                 oledUi.showNotice("Save failed", now);
             }
@@ -407,10 +728,11 @@ static bool updateButtons(unsigned long now) {
            events.markPressed || events.filterPressed;
 }
 
-static void updateAlert(unsigned long now, bool initialScan) {
+static void updateAlert(uint32_t now, bool initialScan) {
     bool highRiskFound = false;
 
-    for (size_t i = 0; i < deviceManager.deviceCount(); i++) {
+    for (size_t i = 0; !initialScan &&
+                       i < deviceManager.deviceCount(); i++) {
         const Device* device = deviceManager.deviceAt(i);
         const RiskAssessment risk = riskEngine.evaluate(*device, now);
         if (risk.level == RISK_HIGH) {
@@ -420,85 +742,34 @@ static void updateAlert(unsigned long now, bool initialScan) {
     }
 
     const bool alertActive = alertController.update(highRiskFound, now);
-    if (initialScan) {
-        digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
-        alertLedBlinkActive = false;
-        alertLedOn = true;
-        return;
-    }
-
-    if (!persistentSettings.settings().ledEnabled ||
-        !alertActive || !highRiskFound) {
-        digitalWrite(SentinelConfig::kAlertLedPin, LOW);
-        alertLedBlinkActive = false;
-        alertLedOn = false;
-        return;
-    }
-
-    if (!alertLedBlinkActive) {
-        alertLedBlinkActive = true;
-        alertLedOn = true;
-        lastAlertLedToggleMs = now;
-        digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
-        return;
-    }
-
-    if (now - lastAlertLedToggleMs >=
-        SentinelConfig::kAlertLedBlinkMs) {
-        alertLedOn = !alertLedOn;
-        lastAlertLedToggleMs = now;
-        digitalWrite(SentinelConfig::kAlertLedPin,
-                      alertLedOn ? HIGH : LOW);
-    }
+    const bool ledOn = alertLed.update(
+        alertActive, persistentSettings.settings().ledEnabled, now);
+    digitalWrite(SentinelConfig::kAlertLedPin, ledOn ? HIGH : LOW);
 }
 
-static void indicateStartup() {
-    for (uint8_t blink = 0; blink < 3; ++blink) {
-        digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
-        delay(SentinelConfig::kStartupLedBlinkMs);
-        digitalWrite(SentinelConfig::kAlertLedPin, LOW);
-        delay(SentinelConfig::kStartupLedBlinkMs);
-    }
-}
-
-static void printStatus(unsigned long now) {
-    if (now - lastStatusReportMs < 10000UL) {
+static void printStatus(uint32_t now) {
+    if (hasStatusReport &&
+        !SentinelTime::hasElapsed(now, lastStatusReportMs,
+                                  SentinelConfig::kSerialStatusReportIntervalMs)) {
         return;
     }
 
-    if (snifferRunning) {
-        Serial.printf("Sniffer queue drops: %lu\n",
-                      (unsigned long)wifiSniffer.droppedCount());
-    }
-
-    for (size_t i = 0; i < deviceManager.deviceCount(); i++) {
-        const Device* device = deviceManager.deviceAt(i);
-        const RiskAssessment risk = riskEngine.evaluate(*device, now);
-        char mac[18];
-        formatMac(device->mac, mac, sizeof(mac));
-        Serial.printf(
-            "%s RSSI raw=%d avg=%.1f dBm CH=%d packets=%lu "
-            "rate=%u/min age=%lus trend=%s risk=%s(%u) reason=%s\n",
-            mac,
-            device->rawRSSI, device->filteredRSSI,
-            device->channel,
-            (unsigned long)device->packetCount,
-            device->packetsPerMinute,
-            (now - device->lastSeen) / 1000UL,
-            trendName(device->rssiTrend),
-            riskName(risk.level), risk.score,
-            riskReasonName(risk.reasons));
-    }
-
+    queueSerialLogf("Status: %s tracked=%u alert=%s drops=%lu log-drops=%lu",
+                    snifferRunning ? "sniffer" : "scanner",
+                    static_cast<unsigned>(deviceManager.deviceCount()),
+                    alertController.active() ? "active" : "inactive",
+                    static_cast<unsigned long>(
+                        snifferRunning ? wifiSniffer.droppedCount() : 0),
+                    static_cast<unsigned long>(droppedSerialLogs));
     lastStatusReportMs = now;
+    hasStatusReport = true;
 }
 
 void setup() {
     pinMode(SentinelConfig::kAlertLedPin, OUTPUT);
     digitalWrite(SentinelConfig::kAlertLedPin, LOW);
-    indicateStartup();
 
-    Serial.begin(115200);
+    Serial.begin(SentinelConfig::kSerialBaudRate);
     delay(1000);
 
     if (!persistentSettings.begin(deviceManager)) {
@@ -508,7 +779,7 @@ void setup() {
         persistentSettings.settings().alertQuietPeriodMs);
 
     startWifi();
-    digitalWrite(SentinelConfig::kAlertLedPin, HIGH);
+    digitalWrite(SentinelConfig::kAlertLedPin, LOW);
     buttons.begin();
     if (!oledUi.begin()) {
         Serial.println("OLED initialization failed; continuing without display");
@@ -518,21 +789,26 @@ void setup() {
 }
 
 void loop() {
-    const bool buttonPressed = updateButtons(millis());
+    const uint32_t buttonTime = static_cast<uint32_t>(millis());
+    const bool buttonPressed = updateButtons(buttonTime);
+    if (buttonPressed) {
+        forceReportRequested = true;
+    }
     readSimulatorCommands();
     readWifi();
 
-    const unsigned long now = millis();
+    const uint32_t now = static_cast<uint32_t>(millis());
     bool initialScanJustCompleted = false;
     if (!initialScanComplete &&
-        now - initialScanStartedMs >=
-            SentinelConfig::kInitialDiscoveryPeriodMs) {
+        SentinelTime::hasElapsed(now, initialScanStartedMs,
+                                 SentinelConfig::kInitialDiscoveryPeriodMs)) {
         initialScanComplete = true;
         initialScanJustCompleted = true;
     }
     navigator.sync(deviceManager);
-    if (now - lastDeviceExpireMs >=
-        SentinelConfig::kDeviceExpireIntervalMs) {
+    if (!hasDeviceExpire ||
+        SentinelTime::hasElapsed(now, lastDeviceExpireMs,
+                                 SentinelConfig::kDeviceExpireIntervalMs)) {
         deviceManager.expire(now);
         if (navigator.hasSelection() &&
             navigator.selected(deviceManager) == nullptr) {
@@ -542,6 +818,7 @@ void loop() {
             navigator.sync(deviceManager);
         }
         lastDeviceExpireMs = now;
+        hasDeviceExpire = true;
     }
     updateAlert(now, !initialScanComplete);
     oledUi.update(deviceManager, selectedFilteredIndex(),
@@ -552,4 +829,5 @@ void loop() {
                   !initialScanComplete);
     sendSimulatorData(now);
     printStatus(now);
+    flushOneSerialLog();
 }

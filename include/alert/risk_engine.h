@@ -25,6 +25,5 @@ struct RiskAssessment {
 
 class RiskEngine {
 public:
-    RiskAssessment evaluate(const Device& device,
-                            unsigned long now) const;
+    RiskAssessment evaluate(const Device& device, uint32_t now) const;
 };

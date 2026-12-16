@@ -2,12 +2,16 @@
 
 #include <cstring>
 
-WiFiScanner::WiFiScanner(unsigned long timeDiff)
+#include "core/time_utils.h"
+
+WiFiScanner::WiFiScanner(uint32_t timeDiff)
     : scanIntervalMs_(timeDiff),
       lastScanMs_(0),
       hasScanned_(false),
       scanInProgress_(false),
-      observationCount_(0) {
+      observationCount_(0),
+      pendingEvent_(WIFI_SCAN_EVENT_NONE),
+      pendingErrorCode_(0) {
     for (size_t i = 0; i < kMaxObservations; ++i) {
         observations_[i] = RadioObservation{};
     }
@@ -23,38 +27,22 @@ bool WiFiScanner::begin() {
         return false;
     }
     WiFi.disconnect();
-    delay(100);
     hasScanned_ = false;
     scanInProgress_ = false;
     observationCount_ = 0;
     return true;
 }
 
-void WiFiScanner::printObservation(const RadioObservation& observation) {
-    char mac[18];
-    formatMac(observation.mac, mac, sizeof(mac));
-    Serial.printf("BSSID: %s | ", mac);
-
-    if (observation.hasSSID && observation.ssid[0] != '\0') {
-        Serial.printf("SSID: %s | ", observation.ssid);
-    } else {
-        Serial.print("SSID: hidden or unavailable | ");
-    }
-
-    Serial.printf("RSSI: %d dBm | ", observation.rssi);
-    Serial.printf("CH: %d | ", observation.channel);
-    Serial.printf("TS: %lu ms\n", observation.timestamp);
-}
-
 bool WiFiScanner::collectResults(int foundNetworks) {
     observationCount_ = 0;
     if (foundNetworks < 0) {
-        Serial.printf("WiFi scan failed (%d)\n", foundNetworks);
+        pendingEvent_ = WIFI_SCAN_EVENT_FAILED;
+        pendingErrorCode_ = foundNetworks;
         WiFi.scanDelete();
         return false;
     }
 
-    const unsigned long timestamp = millis();
+    const uint32_t timestamp = static_cast<uint32_t>(millis());
     for (int i = 0; i < foundNetworks && i < kMaxObservations; ++i) {
         RadioObservation observation{};
 
@@ -80,13 +68,13 @@ bool WiFiScanner::collectResults(int foundNetworks) {
 
     WiFi.scanDelete();
     if (observationCount_ == 0) {
-        Serial.println("No WiFi networks found");
+        pendingEvent_ = WIFI_SCAN_EVENT_EMPTY;
     }
     return true;
 }
 
 bool WiFiScanner::update() {
-    const unsigned long now = millis();
+    const uint32_t now = static_cast<uint32_t>(millis());
     if (scanInProgress_) {
         const int foundNetworks = WiFi.scanComplete();
         if (foundNetworks == WIFI_SCAN_RUNNING) {
@@ -96,13 +84,15 @@ bool WiFiScanner::update() {
         return collectResults(foundNetworks);
     }
 
-    if (!hasScanned_ || (now - lastScanMs_) >= scanIntervalMs_) {
+    if (!hasScanned_ ||
+        SentinelTime::hasElapsed(now, lastScanMs_, scanIntervalMs_)) {
         lastScanMs_ = now;
         hasScanned_ = true;
         observationCount_ = 0;
         const int status = WiFi.scanNetworks(true);
         if (status != WIFI_SCAN_RUNNING) {
-            Serial.printf("Unable to start WiFi scan (%d)\n", status);
+            pendingEvent_ = WIFI_SCAN_EVENT_FAILED;
+            pendingErrorCode_ = status;
             WiFi.scanDelete();
             return false;
         }
@@ -117,4 +107,15 @@ const RadioObservation* WiFiScanner::observations() const {
 
 size_t WiFiScanner::observationCount() const {
     return observationCount_;
+}
+
+bool WiFiScanner::takeEvent(WiFiScanEvent& event, int& errorCode) {
+    if (pendingEvent_ == WIFI_SCAN_EVENT_NONE) {
+        return false;
+    }
+    event = pendingEvent_;
+    errorCode = pendingErrorCode_;
+    pendingEvent_ = WIFI_SCAN_EVENT_NONE;
+    pendingErrorCode_ = 0;
+    return true;
 }

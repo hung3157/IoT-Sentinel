@@ -64,7 +64,12 @@ bool extractManagementSsid(const uint8_t* frame, size_t payloadLength,
 
 bool extractFrameDeviceMac(const uint8_t* frame, size_t payloadLength,
                            uint8_t mac[6]) {
-    if (frame == nullptr || mac == nullptr || payloadLength < 16) {
+    return extractFrameTransmitterMac(frame, payloadLength, mac);
+}
+
+bool extractFrameTransmitterMac(const uint8_t* frame, size_t payloadLength,
+                                uint8_t mac[6]) {
+    if (frame == nullptr || mac == nullptr || payloadLength < 2) {
         return false;
     }
 
@@ -75,10 +80,13 @@ bool extractFrameDeviceMac(const uint8_t* frame, size_t payloadLength,
     const uint8_t subtype = (frameControl >> 4) & 0x0F;
     const bool toDs = (frameControl & 0x0100) != 0;
     const bool fromDs = (frameControl & 0x0200) != 0;
+    if ((frameControl & 0x0003) != 0) {
+        return false;
+    }
 
-    size_t sourceOffset = 10;
+    size_t transmitterOffset = 10;
     if (frameType == 0) {
-        if (payloadLength < 16) {
+        if (payloadLength < kManagementHeaderLength) {
             return false;
         }
     } else if (frameType == 2) {
@@ -89,20 +97,19 @@ bool extractFrameDeviceMac(const uint8_t* frame, size_t payloadLength,
             if (payloadLength < 30) {
                 return false;
             }
-            sourceOffset = 24;
         }
     } else if (frameType == 1) {
-        if (subtype != 8 && subtype != 9 && subtype != 11 &&
-            subtype != 14 && subtype != 15) {
+        if (subtype != 8 && subtype != 9 && subtype != 10 &&
+            subtype != 11 && subtype != 14 && subtype != 15) {
             return false;
         }
     } else {
         return false;
     }
 
-    if (payloadLength < sourceOffset + 6) {
+    if (payloadLength < transmitterOffset + 6) {
         return false;
     }
-    std::memcpy(mac, frame + sourceOffset, 6);
+    std::memcpy(mac, frame + transmitterOffset, 6);
     return true;
 }

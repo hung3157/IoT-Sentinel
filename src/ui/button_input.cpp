@@ -1,5 +1,7 @@
 #include "ui/button_input.h"
 
+#include "core/time_utils.h"
+
 namespace {
 
 volatile bool nextPressPending = false;
@@ -32,7 +34,7 @@ void IRAM_ATTR onFilterFalling() {
 
 ButtonInput::ButtonInput(uint8_t nextPin, uint8_t modePin,
                          uint8_t prevPin, uint8_t markPin, uint8_t filterPin,
-                         unsigned long debounceMs)
+                         uint32_t debounceMs)
     : next_{nextPin, 0, false},
       mode_{modePin, 0, false},
       prev_{prevPin, 0, false},
@@ -67,7 +69,7 @@ void ButtonInput::begin() {
                     onFilterFalling, FALLING);
 }
 
-ButtonEvents ButtonInput::update(unsigned long now) {
+ButtonEvents ButtonInput::update(uint32_t now) {
     noInterrupts();
     const bool nextPending = nextPressPending;
     const bool modePending = modePressPending;
@@ -91,10 +93,12 @@ ButtonEvents ButtonInput::update(unsigned long now) {
 }
 
 bool ButtonInput::updateButton(ButtonState& button, bool pending,
-                               unsigned long now) {
+                               uint32_t now) {
+    uint32_t elapsed = 0;
     if (!pending ||
         (button.hasPressed &&
-         now - button.lastPressedAt < debounceMs_)) {
+         (!SentinelTime::elapsed(now, button.lastPressedAt, elapsed) ||
+          elapsed < debounceMs_))) {
         return false;
     }
 

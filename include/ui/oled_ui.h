@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include <Adafruit_SSD1306.h>
 
 #include "tracking/device_manager.h"
@@ -12,20 +14,20 @@ public:
 
     bool begin();
     void update(const DeviceManager& devices, size_t selectedIndex,
-                bool detailMode, unsigned long now,
+                bool detailMode, uint32_t now,
                 DeviceFilter filter = DEVICE_FILTER_ALL,
                 size_t matchedCount = 0,
                 size_t detailIndex = 0,
                 bool forceRender = false,
                 bool showInitialScan = false);
-    void showNotice(const char* notice, unsigned long now,
-                    unsigned long durationMs = 1800);
+    void showNotice(const char* notice, uint32_t now,
+                    uint32_t durationMs = 1800);
 
 private:
     void renderInitialScan(size_t deviceCount);
     void renderList(const DeviceManager& devices, size_t selectedIndex,
-                    DeviceFilter filter, size_t matchedCount);
-    void renderDetail(const Device& device, unsigned long now);
+                    DeviceFilter filter, size_t matchedCount, uint32_t now);
+    void renderDetail(const Device& device, uint32_t now);
     static const char* riskLabel(RiskLevel level);
     static const char* trendLabel(RssiTrend trend);
 
@@ -33,8 +35,9 @@ private:
     uint8_t sdaPin_;
     uint8_t sclPin_;
     uint8_t address_;
-    unsigned long lastRenderMs_;
+    uint32_t lastRenderMs_;
     bool initialized_;
     char notice_[18];
-    unsigned long noticeUntilMs_;
+    uint32_t noticeStartedMs_;
+    uint32_t noticeDurationMs_;
 };

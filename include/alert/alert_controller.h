@@ -1,20 +1,26 @@
 #pragma once
 
+#include <cstdint>
+
+#include "config.h"
+
 class AlertController {
 public:
-    explicit AlertController(unsigned long quietPeriodMs = 60000);
+    explicit AlertController(
+        uint32_t quietPeriodMs = SentinelConfig::kAlertQuietPeriodMs);
 
-    bool update(bool highRisk, unsigned long now);
-    void setQuietPeriod(unsigned long quietPeriodMs);
+    bool update(bool highRisk, uint32_t now);
+    void setQuietPeriod(uint32_t quietPeriodMs);
     bool active() const;
-    unsigned long quietPeriodMs() const;
+    uint32_t quietPeriodMs() const;
 
 private:
-    unsigned long activationStartedMs_;
-    unsigned long clearStartedMs_;
-    unsigned long quietPeriodMs_;
-    unsigned long quietUntilMs_;
+    uint32_t activationStartedMs_;
+    uint32_t clearStartedMs_;
+    uint32_t quietStartedMs_;
+    uint32_t quietPeriodMs_;
     bool activationPending_;
     bool clearPending_;
+    bool quietPeriodPending_;
     bool active_;
 };

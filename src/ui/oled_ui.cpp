@@ -4,6 +4,8 @@
 
 #include <Wire.h>
 
+#include "core/time_utils.h"
+
 namespace {
 
 const char* roleGuessLabel(const Device& device) {
@@ -25,7 +27,8 @@ OledUi::OledUi(uint8_t sdaPin, uint8_t sclPin, uint8_t address)
       address_(address),
       lastRenderMs_(0),
       initialized_(false),
-      noticeUntilMs_(0) {
+      noticeStartedMs_(0),
+      noticeDurationMs_(0) {
     notice_[0] = '\0';
 }
 
@@ -43,15 +46,20 @@ bool OledUi::begin() {
     return true;
 }
 
-void OledUi::showNotice(const char* notice, unsigned long now,
-                        unsigned long durationMs) {
+void OledUi::showNotice(const char* notice, uint32_t now,
+                        uint32_t durationMs) {
+    if (notice == nullptr) {
+        notice_[0] = '\0';
+        return;
+    }
     std::strncpy(notice_, notice, sizeof(notice_) - 1);
     notice_[sizeof(notice_) - 1] = '\0';
-    noticeUntilMs_ = now + durationMs;
+    noticeStartedMs_ = now;
+    noticeDurationMs_ = durationMs;
 }
 
 void OledUi::update(const DeviceManager& devices, size_t selectedIndex,
-                    bool detailMode, unsigned long now,
+                    bool detailMode, uint32_t now,
                     DeviceFilter filter,
                     size_t matchedCount,
                     size_t detailIndex,
@@ -59,11 +67,17 @@ void OledUi::update(const DeviceManager& devices, size_t selectedIndex,
                     bool showInitialScan) {
     if (!initialized_ ||
         (!forceRender &&
-         (now - lastRenderMs_) < SentinelConfig::kOledRefreshIntervalMs)) {
+         !SentinelTime::hasElapsed(now, lastRenderMs_,
+                                   SentinelConfig::kOledRefreshIntervalMs))) {
         return;
     }
     lastRenderMs_ = now;
     display_.clearDisplay();
+    bool noticeVisible = notice_[0] != '\0' &&
+        !SentinelTime::hasElapsed(now, noticeStartedMs_, noticeDurationMs_);
+    if (!noticeVisible) {
+        notice_[0] = '\0';
+    }
 
     if (showInitialScan) {
         renderInitialScan(devices.deviceCount());
@@ -74,17 +88,13 @@ void OledUi::update(const DeviceManager& devices, size_t selectedIndex,
         }
         renderDetail(*devices.deviceAt(index), now);
     } else {
-        renderList(devices, selectedIndex, filter, matchedCount);
+        renderList(devices, selectedIndex, filter, matchedCount, now);
     }
 
-    if (notice_[0] != '\0') {
-        if (now >= noticeUntilMs_) {
-            notice_[0] = '\0';
-        } else {
-            display_.fillRect(0, 52, 128, 12, SSD1306_BLACK);
-            display_.setCursor(0, 52);
-            display_.print(notice_);
-        }
+    if (noticeVisible) {
+        display_.fillRect(0, 0, 128, 8, SSD1306_BLACK);
+        display_.setCursor(0, 0);
+        display_.print(notice_);
     }
     display_.display();
 }
@@ -102,7 +112,8 @@ void OledUi::renderInitialScan(size_t deviceCount) {
 }
 
 void OledUi::renderList(const DeviceManager& devices, size_t selectedIndex,
-                        DeviceFilter filter, size_t matchedCount) {
+                        DeviceFilter filter, size_t matchedCount,
+                        uint32_t now) {
     display_.setCursor(0, 0);
     if (filter == DEVICE_FILTER_UNKNOWN) {
         display_.printf("UNKNOWN (%u)", (unsigned)matchedCount);
@@ -149,11 +160,8 @@ void OledUi::renderList(const DeviceManager& devices, size_t selectedIndex,
 
         const int16_t y = 14 + renderedRows * 16;
         display_.setCursor(0, y);
-        if (filteredIndex == selectedIndex) {
-            display_.print(">");
-        } else {
-            display_.print(" ");
-        }
+        display_.print(filteredIndex == selectedIndex ? ">" : " ");
+        display_.print(isDeviceStale(*device, now) ? "! " : "  ");
         if (device->known) {
             display_.print("KNOWN ");
         } else {
@@ -170,17 +178,23 @@ void OledUi::renderList(const DeviceManager& devices, size_t selectedIndex,
             display_.print(mac + 9);
         }
         display_.setCursor(7, y + 8);
-        display_.printf("RSSI %d dBm", device->rawRSSI);
+        if (isDeviceStale(*device, now)) {
+            display_.printf("STALE RSSI %d", device->rawRSSI);
+        } else {
+            display_.printf("RSSI %d dBm", device->rawRSSI);
+        }
         ++filteredIndex;
         ++renderedRows;
     }
 }
 
-void OledUi::renderDetail(const Device& device, unsigned long now) {
+void OledUi::renderDetail(const Device& device, uint32_t now) {
     const RiskAssessment risk = RiskEngine().evaluate(device, now);
     display_.setCursor(0, 0);
     display_.printf("%s ROLE %s",
-                    device.known ? "KNOWN" : "UNKNOWN",
+                    isDeviceStale(device, now)
+                        ? "STALE"
+                        : (device.known ? "KNOWN" : "UNKNOWN"),
                     roleGuessLabel(device));
 
     display_.setCursor(0, 8);
@@ -206,20 +220,26 @@ void OledUi::renderDetail(const Device& device, unsigned long now) {
     display_.printf("MAC %s", mac);
 
     display_.setCursor(0, 24);
-    display_.printf("R:%.0f dBm | ", device.filteredRSSI);
-    if (device.hasDistanceEstimate) {
-        display_.printf("D:%.0fm", device.distanceMeters);
+    display_.printf("RSSI %.0f", device.filteredRSSI);
+    display_.setCursor(66, 24);
+    if (device.hasDistanceEstimate && !isDeviceStale(device, now)) {
+        display_.printf("D~%.1g m", device.distanceMeters);
     } else {
-        display_.print("D:--");
+        display_.print("D~N/A");
     }
 
     display_.setCursor(0, 32);
-    display_.printf("CH %d", device.channel);
+    display_.printf("CH %d OBS %u/min", device.channel,
+                    device.packetsPerMinute);
 
     display_.setCursor(0, 40);
-    const unsigned long ageSeconds =
-        now >= device.lastSeen ? (now - device.lastSeen) / 1000UL : 0;
-    display_.printf("AGE %lus | SEEN ", ageSeconds);
+    uint32_t ageMs = 0;
+    if (SentinelTime::elapsed(now, device.lastSeen, ageMs)) {
+        display_.printf("AGE %lus | SEEN ",
+                        static_cast<unsigned long>(ageMs / 1000U));
+    } else {
+        display_.print("AGE -- | SEEN ");
+    }
     if (device.seenCount < 1000) {
         display_.printf("%lu", device.seenCount);
     } else if (device.seenCount < 1000000) {

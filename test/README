@@ -16,9 +16,11 @@ The Unity tests run on the host without an ESP32:
 pio test -e native
 ```
 
-They cover RSSI filtering, distance estimation, device tracking and eviction,
-activity-window rollover, risk timestamp ordering, and safe SSID information
-element parsing.
+They cover RSSI filtering and invalid samples, distance estimation,
+device freshness and recovery, known-device capacity, risk scoring,
+alert timing and LED behavior, settings-record validation, rollover-safe
+timers, frame transmitter-address parsing, and safe SSID information-element
+parsing.
 
 The host-side RSSI collector parser tests use Python's standard `unittest`
 library and do not require an ESP32 or pyserial:
@@ -27,5 +29,6 @@ library and do not require an ESP32 or pyserial:
 python -m unittest discover -s test -p 'test_collect_rssi.py'
 ```
 
-They verify the firmware `@DEVICE` field mapping, MAC normalization, and that
-repeated `SEEN` values are not accepted as new samples.
+They verify the firmware `@DEVICE` field mapping, MAC validation, stale and
+malformed record rejection, reboot/counter-reset handling, and that repeated
+`SEEN` values are not accepted as new samples.

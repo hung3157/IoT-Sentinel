@@ -4,6 +4,7 @@
 #include <string>
 
 #include "alert/alert_controller.h"
+#include "alert/alert_led.h"
 #include "alert/risk_engine.h"
 #include "config.h"
 #include "tracking/device_manager.h"
@@ -16,6 +17,7 @@ struct Simulation {
     DeviceNavigator navigator;
     RiskEngine riskEngine;
     AlertController alertController;
+    AlertLed alertLed;
     unsigned long now;
     bool alertActive;
 
@@ -156,7 +158,7 @@ void renderOledMock(const Simulation& simulation) {
 
     std::cout << "----------------------------------------\n"
               << "Simulated alert LED: "
-              << (simulation.alertActive ? "ON" : "OFF") << "\n"
+              << (simulation.alertLed.on() ? "ON" : "OFF") << "\n"
               << "Time: " << simulation.now / 1000 << "s\n"
               << "+---------------------------------------+\n";
 }
@@ -173,6 +175,8 @@ void updateAlert(Simulation& simulation) {
     }
     simulation.alertActive =
         simulation.alertController.update(highRiskFound, simulation.now);
+    simulation.alertLed.update(simulation.alertActive, true,
+                               static_cast<uint32_t>(simulation.now));
 }
 
 void addObservation(Simulation& simulation, uint8_t suffix, const char* ssid,

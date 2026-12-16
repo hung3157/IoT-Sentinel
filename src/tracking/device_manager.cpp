@@ -1,48 +1,96 @@
 #include "tracking/device_manager.h"
 
 #include <climits>
+#include <cmath>
 #include <cstring>
 
-DeviceManager::DeviceManager(unsigned long timeoutMs)
+DeviceManager::DeviceManager(uint32_t timeoutMs)
     : deviceCount_(0), knownCount_(0), timeoutMs_(timeoutMs) {
     for (size_t i = 0; i < kMaxDevices; ++i) {
         devices_[i] = Device{};
         rssiFilters_[i].reset();
+    }
+    for (size_t i = 0; i < kMaxKnownMacs; ++i) {
         std::memset(knownMacs_[i], 0, sizeof(knownMacs_[i]));
     }
 }
 
 bool DeviceManager::update(const RadioObservation& observation) {
-    if (!isTrackableMac(observation.mac)) {
+    if (!isTrackableMac(observation.mac) ||
+        observation.rssi < SentinelConfig::kMinimumRssiDbm ||
+        observation.rssi > SentinelConfig::kMaximumRssiDbm ||
+        observation.channel < SentinelConfig::kFirstWifiChannel ||
+        observation.channel > SentinelConfig::kLastWifiChannel) {
         return false;
     }
 
     int index = findIndex(observation.mac);
+    bool created = false;
     if (index < 0) {
         if (deviceCount_ == kMaxDevices) {
             index = findEvictionIndex(observation.timestamp);
+            if (index < 0) {
+                return false;
+            }
             removeAt((size_t)index);
         }
         index = (int)deviceCount_;
         deviceCount_++;
+        created = true;
         devices_[index] = Device{};
         std::memcpy(devices_[index].mac, observation.mac,
                     sizeof(devices_[index].mac));
         devices_[index].firstSeen = observation.timestamp;
+        devices_[index].presenceStartedAt = observation.timestamp;
         devices_[index].known = isKnown(observation.mac);
         rssiFilters_[index].reset();
     }
 
     Device& device = devices_[index];
-    const unsigned long previousLastSeen = device.lastSeen;
+    uint32_t gap = 0;
+    if (!created &&
+        !SentinelTime::elapsed(observation.timestamp, device.lastSeen, gap)) {
+        return false;
+    }
+    const uint32_t previousLastSeen = device.lastSeen;
+
+    if (!created && gap >= timeoutMs_) {
+        const bool known = device.known;
+        device = Device{};
+        std::memcpy(device.mac, observation.mac, sizeof(device.mac));
+        device.firstSeen = observation.timestamp;
+        device.presenceStartedAt = observation.timestamp;
+        device.known = known;
+        rssiFilters_[index].reset();
+    } else if (!created &&
+               gap > SentinelConfig::kDeviceFreshnessTimeoutMs) {
+        device.presenceStartedAt = observation.timestamp;
+        device.presenceObservationCount = 0;
+        device.activityWindowCount = 0;
+        device.activityWindowStarted = observation.timestamp;
+        device.packetsPerMinute = 0;
+        device.rssiTrend = RSSI_STABLE;
+        device.hasDistanceEstimate = false;
+        device.stale = true;
+        rssiFilters_[index].reset();
+    }
+
     device.rawRSSI = observation.rssi;
-    device.filteredRSSI = rssiFilters_[index].addSample((float)observation.rssi);
+    device.filteredRSSI =
+        rssiFilters_[index].addSample(static_cast<float>(observation.rssi));
+    if (!std::isfinite(device.filteredRSSI)) {
+        return false;
+    }
     device.channel = observation.channel;
     device.lastFrameType = observation.frameType;
     device.frameSubtype = observation.frameSubtype;
     device.lastSeen = observation.timestamp;
-    if (device.seenCount < ULONG_MAX) {
+    device.stale = false;
+    if (device.seenCount < UINT32_MAX) {
         ++device.seenCount;
+    }
+    if (device.presenceObservationCount < UINT32_MAX) {
+        ++device.presenceObservationCount;
     }
 
     const float trendChange = rssiFilters_[index].trendChange();
@@ -88,18 +136,20 @@ bool DeviceManager::update(const RadioObservation& observation) {
                 break;
         }
 
-        const bool timestampWentBackwards =
-            observation.timestamp < device.activityWindowStarted;
-        const bool windowElapsed =
-            !timestampWentBackwards &&
-            observation.timestamp - device.activityWindowStarted >=
-                SentinelConfig::kActivityWindowMs;
-        if (device.activityWindowCount == 0 || timestampWentBackwards ||
-            windowElapsed) {
+        uint32_t windowElapsed = 0;
+        const bool windowTimeValid =
+            SentinelTime::elapsed(observation.timestamp,
+                                  device.activityWindowStarted,
+                                  windowElapsed);
+        if (device.activityWindowCount == 0 || !windowTimeValid ||
+            windowElapsed >= SentinelConfig::kActivityWindowMs) {
+            uint32_t gapFromPreviousObservation = 0;
             const bool activityContinued =
-                device.activityWindowCount > 0 &&
-                observation.timestamp >= previousLastSeen &&
-                observation.timestamp - previousLastSeen <=
+                !created &&
+                SentinelTime::elapsed(observation.timestamp,
+                                      previousLastSeen,
+                                      gapFromPreviousObservation) &&
+                gapFromPreviousObservation <=
                     SentinelConfig::kActivityStaleMs;
             device.activityWindowStarted = observation.timestamp;
             device.activityWindowCount = 0;
@@ -110,11 +160,12 @@ bool DeviceManager::update(const RadioObservation& observation) {
         if (device.activityWindowCount < UINT16_MAX) {
             ++device.activityWindowCount;
         }
-        const unsigned long elapsed =
-            observation.timestamp - device.activityWindowStarted;
-        if (elapsed >= SentinelConfig::kActivityWarmupMs) {
-            unsigned long rate =
-                ((unsigned long)device.activityWindowCount *
+        uint32_t elapsed = 0;
+        if (SentinelTime::elapsed(observation.timestamp,
+                                  device.activityWindowStarted, elapsed) &&
+            elapsed >= SentinelConfig::kActivityWarmupMs) {
+            uint32_t rate =
+                (static_cast<uint32_t>(device.activityWindowCount) *
                  SentinelConfig::kActivityWindowMs) /
                 elapsed;
             if (rate > UINT16_MAX) {
@@ -135,16 +186,24 @@ bool DeviceManager::update(const RadioObservation& observation) {
     return true;
 }
 
-void DeviceManager::expire(unsigned long now) {
+void DeviceManager::expire(uint32_t now) {
     size_t index = 0;
     while (index < deviceCount_) {
-        if ((now - devices_[index].lastSeen) >= timeoutMs_) {
+        uint32_t age = 0;
+        if (!SentinelTime::elapsed(now, devices_[index].lastSeen, age)) {
+            ++index;
+        } else if (age >= timeoutMs_) {
             removeAt(index);
         } else {
-            if (now >= devices_[index].lastSeen &&
-                now - devices_[index].lastSeen >=
-                    SentinelConfig::kActivityStaleMs) {
-                devices_[index].packetsPerMinute = 0;
+            Device& device = devices_[index];
+            if (age > SentinelConfig::kDeviceFreshnessTimeoutMs &&
+                !device.stale) {
+                device.stale = true;
+                device.packetsPerMinute = 0;
+                device.activityWindowCount = 0;
+                device.rssiTrend = RSSI_STABLE;
+                device.hasDistanceEstimate = false;
+                rssiFilters_[index].reset();
             }
             ++index;
         }
@@ -203,10 +262,21 @@ const Device* DeviceManager::findByMac(const uint8_t mac[6]) const {
 
 bool DeviceManager::configureDistance(float rssiAtOneMeter,
                                       float pathLossExponent) {
-    return distanceEstimator_.configure(rssiAtOneMeter, pathLossExponent);
+    if (!distanceEstimator_.configure(rssiAtOneMeter, pathLossExponent)) {
+        return false;
+    }
+    for (size_t i = 0; i < deviceCount_; ++i) {
+        if (rssiFilters_[i].sampleCount() == 0) {
+            devices_[i].hasDistanceEstimate = false;
+            continue;
+        }
+        devices_[i].hasDistanceEstimate = distanceEstimator_.estimateMeters(
+            devices_[i].filteredRSSI, devices_[i].distanceMeters);
+    }
+    return true;
 }
 
-unsigned long DeviceManager::timeoutMs() const {
+uint32_t DeviceManager::timeoutMs() const {
     return timeoutMs_;
 }
 
@@ -241,15 +311,19 @@ int DeviceManager::findKnownIndex(const uint8_t mac[6]) const {
     return -1;
 }
 
-int DeviceManager::findEvictionIndex(unsigned long now) const {
+int DeviceManager::findEvictionIndex(uint32_t now) const {
     size_t candidate = 0;
     for (size_t i = 1; i < deviceCount_; ++i) {
         const Device& current = devices_[i];
         const Device& selected = devices_[candidate];
-        const unsigned long currentAge =
-            now >= current.lastSeen ? now - current.lastSeen : 0;
-        const unsigned long selectedAge =
-            now >= selected.lastSeen ? now - selected.lastSeen : 0;
+        uint32_t currentAge = 0;
+        uint32_t selectedAge = 0;
+        if (!SentinelTime::elapsed(now, current.lastSeen, currentAge)) {
+            currentAge = 0;
+        }
+        if (!SentinelTime::elapsed(now, selected.lastSeen, selectedAge)) {
+            selectedAge = 0;
+        }
 
         if ((!current.known && selected.known) ||
             (current.known == selected.known &&
@@ -284,7 +358,7 @@ bool DeviceManager::rememberKnown(const uint8_t mac[6]) {
     if (findKnownIndex(mac) >= 0) {
         return true;
     }
-    if (knownCount_ == kMaxDevices) {
+    if (knownCount_ == kMaxKnownMacs) {
         return false;
     }
 

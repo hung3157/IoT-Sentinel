@@ -1,52 +1,59 @@
 #include "alert/alert_controller.h"
 
-#include "config.h"
+#include "core/time_utils.h"
 
-AlertController::AlertController(unsigned long quietPeriodMs)
+AlertController::AlertController(uint32_t quietPeriodMs)
     : activationStartedMs_(0),
       clearStartedMs_(0),
+      quietStartedMs_(0),
       quietPeriodMs_(quietPeriodMs),
-      quietUntilMs_(0),
       activationPending_(false),
       clearPending_(false),
+      quietPeriodPending_(false),
       active_(false) {}
 
-bool AlertController::update(bool highRisk, unsigned long now) {
+bool AlertController::update(bool highRisk, uint32_t now) {
     if (highRisk) {
         clearPending_ = false;
-        clearStartedMs_ = 0;
         if (!active_) {
             if (!activationPending_) {
                 activationPending_ = true;
                 activationStartedMs_ = now;
-            } else if (now >= activationStartedMs_ &&
-                       now - activationStartedMs_ >=
-                           SentinelConfig::kAlertActivationMs &&
-                       now >= quietUntilMs_) {
-                active_ = true;
-                activationPending_ = false;
+            } else {
+                const bool activationElapsed = SentinelTime::hasElapsed(
+                    now, activationStartedMs_,
+                    SentinelConfig::kAlertActivationMs);
+                const bool quietElapsed =
+                    !quietPeriodPending_ ||
+                    SentinelTime::hasElapsed(now, quietStartedMs_,
+                                             quietPeriodMs_);
+                if (activationElapsed && quietElapsed) {
+                    active_ = true;
+                    activationPending_ = false;
+                    quietPeriodPending_ = false;
+                }
             }
         }
     } else {
         activationPending_ = false;
-        activationStartedMs_ = 0;
         if (active_) {
             if (!clearPending_) {
                 clearPending_ = true;
                 clearStartedMs_ = now;
-            } else if (now >= clearStartedMs_ &&
-                       now - clearStartedMs_ >=
-                           SentinelConfig::kAlertClearMs) {
+            } else if (SentinelTime::hasElapsed(
+                           now, clearStartedMs_,
+                           SentinelConfig::kAlertClearMs)) {
                 active_ = false;
                 clearPending_ = false;
-                quietUntilMs_ = now + quietPeriodMs_;
+                quietStartedMs_ = now;
+                quietPeriodPending_ = true;
             }
         }
     }
     return active_;
 }
 
-void AlertController::setQuietPeriod(unsigned long quietPeriodMs) {
+void AlertController::setQuietPeriod(uint32_t quietPeriodMs) {
     quietPeriodMs_ = quietPeriodMs;
 }
 
@@ -54,6 +61,6 @@ bool AlertController::active() const {
     return active_;
 }
 
-unsigned long AlertController::quietPeriodMs() const {
+uint32_t AlertController::quietPeriodMs() const {
     return quietPeriodMs_;
 }

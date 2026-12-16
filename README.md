@@ -99,11 +99,11 @@ Python 3 and pyserial first:
 
 ```sh
 # Windows
-py -m pip install pyserial
+py -m pip install -r tools\requirements.txt
 py tools\collect_rssi.py --port COM3 --mac AA:BB:CC:DD:EE:FF
 
 # Linux
-python3 -m pip install pyserial
+python3 -m pip install -r tools/requirements.txt
 python3 tools/collect_rssi.py --port /dev/ttyUSB0 --mac AA:BB:CC:DD:EE:FF
 ```
 
@@ -116,13 +116,16 @@ Address** in Settings is its Wi-Fi interface MAC; do not assume it is the
 hotspot BSSID. Verify the MAC against the hotspot SSID in the firmware's
 `@DEVICE` serial record. Close the serial monitor and other programs using the
 ESP32 port before starting. At each prompt, place the ESP32 at the requested
-distance and press Enter; the script waits three seconds before collecting.
-It reads the raw RSSI field and `SEEN` counter from periodic `@DEVICE` records,
-and only saves when `SEEN` increases, avoiding repeated status snapshots. If
-no new observation arrives, it offers to keep waiting or retry the current
-sample. Each accepted sample is flushed to the CSV immediately; the file
-contains only `distance_m,rssi_dbm` and sample rows. If the output file already
-exists, the program asks before overwriting it.
+distance and press Enter; the script waits seven seconds before collecting,
+allowing time for a nominal channel-hopping cycle. It reads the raw RSSI field
+and `SEEN` counter from periodic `@DEVICE` records, and only saves when `SEEN`
+increases, avoiding repeated status snapshots. Records with an age of 20
+seconds or more are conservatively excluded because firmware age is reported
+in whole seconds. If no new observation arrives, the script offers to keep
+waiting or retry the current sample. Each accepted sample is flushed to the
+CSV immediately; the file contains only `distance_m,rssi_dbm` and sample
+rows. If the output file already exists, the program asks before overwriting
+it.
 
 ### Run the host-only OLED and feature simulation
 
@@ -280,7 +283,7 @@ come from [`include/config.h`](include/config.h):
 |---|---|---:|
 | Unknown | MAC is not marked KNOWN | +30 |
 | Strong signal | Filtered RSSI is **≥ −55 dBm** | +25 |
-| Persistent | At least **30 observations**, **or** at least **60 seconds** since first seen | +20 |
+| Persistent | At least **30 observations spanning 15 seconds**, **or** at least **2 observations spanning 60 seconds** in the current presence session | +20 |
 | Approaching | RSSI trend change is **≥ +3 dB** | +15 |
 | High activity | Estimated rate is **≥ 60 packets/minute** | +10 |
 
@@ -307,14 +310,14 @@ to KNOWN or UNKNOWN. HIGH must persist for 3 seconds before the alert activates.
 After no tracked MAC is HIGH for 5 seconds, the alert turns off; the controller
 then observes the configured quiet period (60 seconds by default) before
 another activation. The LED can be disabled through the persistent settings
-command `E0`. Independently of alert settings, the LED flashes three times at
-startup and stays on during the initial 15-second scan; after that it indicates
-active alerts.
+command `E0`. The LED is off at startup and during the 15-second initial
+discovery period; once the alert activates, it blinks at 500 ms intervals.
 
-The `PERSISTENT` factor has two alternative triggers. It can be added after 30
-observations, but it can also be added solely because 60 seconds have elapsed
-since `firstSeen`; repeated observations are not required for the time-based
-condition while the MAC remains tracked.
+The persistence factor is reset after a device is stale for more than 20
+seconds; for an unmarked MAC, only the UNKNOWN factor can still contribute.
+After a fresh observation starts a new presence session, the persistence span
+and count begin again. This avoids preserving a previous session's persistence
+score across a long observation gap.
 
 ## Calibration and persistent settings
 
@@ -385,12 +388,11 @@ E1
 E0
 ```
 
-`C:<rssi_at_1m>,<path_loss_exponent>` validates and applies the calibration,
-then attempts to save it; the handler reports a save error on serial.
+`C:<rssi_at_1m>,<path_loss_exponent>` validates and applies the calibration.
+`CAL:DEFAULT`, `CAL:INDOOR`, and `CAL:SHOW` select or display profiles.
 `Q<milliseconds>` sets the quiet period, and `E1`/`E0` enable/disable the LED.
-Close the monitor before starting `make simulator`, since both programs need
-the same serial port. The `Q` and `E` handlers currently do not report an NVS
-write failure, so verify those settings after reboot if persistence matters.
+The firmware reports save failures for each setting. Close the monitor before
+starting `make simulator`, since both programs need the same serial port.
 
 ## Project layout
 
@@ -410,9 +412,12 @@ tools/
   serial_terminal.cpp      Interactive USB serial terminal for a board
   native_simulator.cpp     Host-only OLED and feature simulation
   collect_rssi.py          Collect measured raw RSSI samples over USB Serial
+  requirements.txt         Pinned Python dependency for the RSSI collector
 docs/
   hardware.md              Wiring and physical calibration notes
   images/                   Figures and prototype photos from the final report
+  FINAL_SPEC.md             Current firmware and interface specification
+  FINAL_CHANGELOG.md        Summary of this hardening pass
 platformio.ini             Firmware profiles and native test configuration
 Makefile                   Build, upload, test, monitor, and terminal targets
 ```
@@ -439,8 +444,8 @@ pio run -e esp32dev
 pio run -e esp32dev-scan
 ```
 
-`make check` runs native tests, builds both host tools, and builds the firmware
-for `ENV` (default `esp32dev`). Common targets include `make build`,
+`make check` runs native and Python tests, builds both host tools, and builds
+both firmware profiles. Common targets include `make build`,
 `make upload PORT=/dev/ttyUSB0`, `make monitor PORT=/dev/ttyUSB0`,
 `make simulator PORT=/dev/ttyUSB0`, `make simulate`, `make size`, and
 `make clean`.
@@ -464,13 +469,6 @@ hardware verification is implied by a successful build or host test.
 
 ## Known limitations
 
-- When a selected MAC expires, the loop synchronizes navigation to a fallback
-  item before processing debounced physical button events. If MARK is accepted
-  in that same loop iteration, the fallback MAC may be marked; check the
-  selected address in the terminal before marking when a source has just
-  disappeared.
-- The `PERSISTENT` time rule can add 20 points after 60 seconds from first
-  detection even without 30 observations.
 - RSSI-derived distance/trend and AP/client role/name clues are approximate;
   randomized MAC addresses, channel hopping, scan visibility, multipath, and
   device behavior affect what can be observed.

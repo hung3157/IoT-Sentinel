@@ -2,6 +2,7 @@
 
 PIO ?= pio
 CXX ?= g++
+PYTHON ?= python3
 ENV ?= esp32dev
 PORT ?=
 SIMULATOR := .build/simulator
@@ -54,6 +55,7 @@ size:
 
 test:
 	$(PIO) test -e native
+	$(PYTHON) -m unittest discover -s test -p 'test_collect_rssi.py'
 
 $(SIMULATOR): tools/serial_terminal.cpp
 	mkdir -p .build
@@ -78,7 +80,8 @@ $(NATIVE_SIMULATOR): tools/native_simulator.cpp \
   src/tracking/rssi_filter.cpp \
   src/wifi/radio_observation.cpp \
   src/alert/risk_engine.cpp \
-  src/alert/alert_controller.cpp
+  src/alert/alert_controller.cpp \
+  src/alert/alert_led.cpp
 	mkdir -p .build
 	$(CXX) -std=c++11 -Wall -Wextra -Werror -Iinclude \
 	  tools/native_simulator.cpp \
@@ -89,6 +92,7 @@ $(NATIVE_SIMULATOR): tools/native_simulator.cpp \
 	  src/wifi/radio_observation.cpp \
 	  src/alert/risk_engine.cpp \
 	  src/alert/alert_controller.cpp \
+	  src/alert/alert_led.cpp \
 	  -o $(NATIVE_SIMULATOR)
 
 simulate: $(NATIVE_SIMULATOR)
@@ -106,7 +110,8 @@ endif
 endif
 
 check: test $(SIMULATOR) $(NATIVE_SIMULATOR)
-	$(PIO) run -e $(ENV)
+	$(PIO) run -e esp32dev
+	$(PIO) run -e esp32dev-scan
 
 ports:
 	$(PIO) device list
